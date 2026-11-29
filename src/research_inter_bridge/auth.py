@@ -26,6 +26,7 @@ import re
 import secrets
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -545,12 +546,19 @@ def delete_account(
     user_id: int,
     password: str,
     data_directory: Path | str,
+    before_delete: Callable[[sqlite3.Connection, int], None] | None = None,
 ) -> None:
-    """Delete an account and all of its data after re-checking the password."""
+    """Delete an account and all of its data after re-checking the password.
+
+    ``before_delete`` runs after the password check and before any row is
+    removed; the API uses it to revoke connected Gmail accounts at Google.
+    """
 
     row = _account_row(connection, user_id)
     if not verify_password(password, row["password_hash"]):
         raise AuthError("password is incorrect; account was not deleted.", code="wrong_password")
+    if before_delete is not None:
+        before_delete(connection, user_id)
 
     documents.purge_user_documents(
         connection, user_id=user_id, data_directory=data_directory, actor=f"user:{user_id}"

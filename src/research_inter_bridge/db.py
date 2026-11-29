@@ -758,8 +758,27 @@ MIGRATIONS: tuple[Migration, ...] = (
                 UNIQUE (user_id, google_sub)
             )
             """,
-            "CREATE INDEX IF NOT EXISTS idx_connected_accounts_user "
-            "ON connected_email_accounts (user_id)",
+        ),
+    ),
+    Migration(
+        version=19,
+        name="oauth_states",
+        statements=(
+            # ADR-027. One row per started OAuth flow: single-use (deleted when
+            # consumed), bound to the user and the session cookie, 10-minute
+            # expiry. The state is stored only as a hash; the PKCE verifier is
+            # encrypted with the token vault.
+            """
+            CREATE TABLE IF NOT EXISTS oauth_states (
+                state_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                session_hash TEXT NOT NULL,
+                verifier_enc TEXT NOT NULL,
+                redirect_uri TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_oauth_states_expiry ON oauth_states (expires_at)",
         ),
     ),
 )

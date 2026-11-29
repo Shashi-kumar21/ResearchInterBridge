@@ -86,6 +86,10 @@ LLM_RULE = RateLimitRule(name="llm.call", limit=30, window_seconds=3600)
 DRAFT_RULE = RateLimitRule(name="draft.write", limit=120, window_seconds=300)
 
 
+#: OAuth start and callback per account (QA point 6 on the Phase 9 plan).
+OAUTH_RULE = RateLimitRule(name="gmail.oauth", limit=20, window_seconds=600)
+
+
 def user_subject(user_id: int) -> str:
     """The rate-limit client key for a signed-in account."""
 

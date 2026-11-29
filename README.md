@@ -228,6 +228,10 @@ if the database cannot be opened.
 | `PUT` | `/api/drafts/{id}` | cookie | save the student's `{subject, body}` as a new version; clears any approval |
 | `POST` | `/api/drafts/{id}/approve` | cookie | approve the exact reviewed `{version_no}`; `409 draft_changed`, `draft_recipient_unverified` or `draft_lint_blocked` |
 | `DELETE` | `/api/drafts/{id}/approval` | cookie | withdraw an approval before sending (nothing is sent in Phase 8) |
+| `GET` | `/api/email-accounts` | cookie | connected Gmail accounts (no tokens) and whether Gmail is enabled on this server |
+| `POST` | `/api/email-accounts/google/start` | cookie | begin connecting Gmail: send-only scope, PKCE S256, single-use 10-minute state |
+| `GET` | `/api/email-accounts/google/callback` | cookie | Google's redirect target; returns to `RIB_GMAIL_RETURN_URL` with `?gmail=connected` or `?gmail_error=<code>` |
+| `DELETE` | `/api/email-accounts/{id}` | cookie | revoke at Google, then disconnect (removed even if Google is unreachable) |
 
 Every failure has the same shape, `{"error": {"code", "message"}}`, with stable
 codes such as `invalid_credentials` (401), `account_locked` (429), `email_taken`
@@ -380,6 +384,7 @@ src/research_inter_bridge/    Python package
   drafts.py                   professor-specific email drafts from verified facts, versioned
   lint.py                     deterministic §14.2 draft lint: stable codes, block vs warn
   email_accounts.py           connected Gmail accounts; Fernet token vault with key rotation
+  gmail_oauth.py              Gmail OAuth: PKCE, single-use state, scope and identity checks, revoke
   http_source.py              polite contact-bearing HTTP GET boundary (ADR-017)
   program_pages.py            explicit schema.org JSON-LD program parser
   api/                        FastAPI app: sessions, CORS, consent and account routes

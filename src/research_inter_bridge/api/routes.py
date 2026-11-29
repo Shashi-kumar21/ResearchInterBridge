@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, Path, Query, Request, Response, UploadFile, status
+from fastapi.responses import RedirectResponse
 
 from .. import (
     auth,
@@ -14,7 +15,9 @@ from .. import (
     cv_suggestions,
     discovery,
     documents,
+    email_accounts,
     facts,
+    gmail_oauth,
     matching,
     parsing,
     profiles,
@@ -38,6 +41,7 @@ from .deps import (
     CurrentAccount,
     CurrentSession,
     SettingsDep,
+    Token,
     clear_session_cookie,
     consent_states,
     set_session_cookie,
@@ -74,6 +78,8 @@ from .schemas import (
     DraftOut,
     DraftSummaryOut,
     DraftVersionOut,
+    EmailAccountListOut,
+    EmailAccountOut,
     FactApplyOut,
     FactApplyRequest,
     FactGroupOut,
@@ -95,6 +101,7 @@ from .schemas import (
     LoginRequest,
     MatchOut,
     MeOut,
+    OAuthStartOut,
     ParseOut,
     ProfileOut,
     ProfileRequest,
@@ -177,6 +184,14 @@ DRAFT_STATUS_CODES: dict[str, int] = {
     "draft_changed": status.HTTP_409_CONFLICT,
     "draft_recipient_unverified": status.HTTP_409_CONFLICT,
     "draft_lint_blocked": status.HTTP_409_CONFLICT,
+}
+
+EMAIL_ACCOUNT_STATUS_CODES: dict[str, int] = {
+    "invalid_email_account": status.HTTP_400_BAD_REQUEST,
+    "gmail_disabled": status.HTTP_503_SERVICE_UNAVAILABLE,
+    "email_account_missing": status.HTTP_404_NOT_FOUND,
+    "token_unreadable": status.HTTP_409_CONFLICT,
+    "oauth_redirect_invalid": status.HTTP_400_BAD_REQUEST,
 }
 
 SHORTLIST_STATUS_CODES: dict[str, int] = {
@@ -671,11 +686,22 @@ def delete_account(
     (files included), facts, consents and every session, then clears the cookie.
     """
 
+    def revoke_gmail(conn: sqlite3.Connection, user_id: int) -> None:
+        # Revoke at Google first; rows are deleted even if Google is unreachable.
+        if settings.gmail_enabled:
+            email_accounts.revoke_all(
+                conn,
+                email_accounts.vault_from_settings(settings),
+                user_id=user_id,
+                revoke=gmail_oauth.revoke,
+            )
+
     auth.delete_account(
         connection,
         user_id=account.user_id,
         password=payload.password,
         data_directory=settings.data_directory,
+        before_delete=revoke_gmail,
     )
     clear_session_cookie(response, settings)
 
@@ -1681,3 +1707,106 @@ def withdraw_email_draft_approval(
     _check_draft_budget(connection, account.user_id)
     draft = drafts_service.withdraw_approval(connection, user_id=account.user_id, draft_id=draft_id)
     return _draft_out(connection, draft, account.user_id)
+
+
+# --------------------------------------------------------------------------- #
+# connected email accounts (Phase 9, ADR-027)
+# --------------------------------------------------------------------------- #
+
+
+def _email_account_out(account: email_accounts.ConnectedAccount) -> EmailAccountOut:
+    return EmailAccountOut(
+        id=account.id,
+        provider="gmail",
+        email=account.email,
+        display_name=account.display_name,
+        scopes=list(account.scopes),
+        connected_at=account.connected_at,
+    )
+
+
+def _check_oauth_budget(connection: sqlite3.Connection, user_id: int) -> None:
+    ratelimit.check(connection, rule=ratelimit.OAUTH_RULE, client=ratelimit.user_subject(user_id))
+
+
+@router.get("/email-accounts", response_model=EmailAccountListOut, tags=["email-accounts"])
+def list_email_accounts(
+    account: CurrentAccount, connection: Connection, settings: SettingsDep, response: Response
+) -> EmailAccountListOut:
+    response.headers["Cache-Control"] = "no-store"
+    accounts = email_accounts.list_accounts(connection, user_id=account.user_id)
+    return EmailAccountListOut(
+        accounts=[_email_account_out(item) for item in accounts], enabled=settings.gmail_enabled
+    )
+
+
+@router.post("/email-accounts/google/start", response_model=OAuthStartOut, tags=["email-accounts"])
+def start_gmail_connection(
+    account: CurrentAccount, token: Token, connection: Connection, settings: SettingsDep
+) -> OAuthStartOut:
+    """Begin connecting a Gmail account (send-only scope, PKCE, single-use state)."""
+
+    _check_oauth_budget(connection, account.user_id)
+    started = gmail_oauth.start(
+        connection,
+        email_accounts.vault_from_settings(settings),
+        settings,
+        user_id=account.user_id,
+        session_token=token,
+    )
+    return OAuthStartOut(authorization_url=started.authorization_url)
+
+
+@router.get("/email-accounts/google/callback", tags=["email-accounts"], response_model=None)
+def finish_gmail_connection(
+    account: CurrentAccount,
+    token: Token,
+    connection: Connection,
+    settings: SettingsDep,
+    state: Annotated[str | None, Query(max_length=200)] = None,
+    code: Annotated[str | None, Query(max_length=2000)] = None,
+    error: Annotated[str | None, Query(max_length=100)] = None,
+) -> RedirectResponse:
+    """Google redirects here. The browser is sent back with a status code only:
+    no code, state or token ever appears in the redirect or a log line."""
+
+    _check_oauth_budget(connection, account.user_id)
+    try:
+        gmail_oauth.callback(
+            connection,
+            email_accounts.vault_from_settings(settings),
+            settings,
+            user_id=account.user_id,
+            session_token=token,
+            state=state,
+            code=code,
+            error=error,
+        )
+    except email_accounts.EmailAccountError as exc:
+        return RedirectResponse(
+            f"{settings.gmail_return_url}?gmail_error={exc.code}", status_code=303
+        )
+    return RedirectResponse(f"{settings.gmail_return_url}?gmail=connected", status_code=303)
+
+
+@router.delete(
+    "/email-accounts/{account_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+    tags=["email-accounts"],
+)
+def disconnect_email_account(
+    account_id: Annotated[int, Path(ge=1)],
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+) -> None:
+    """Revoke the account at Google, then remove it (removed even if Google is unreachable)."""
+
+    email_accounts.disconnect(
+        connection,
+        email_accounts.vault_from_settings(settings),
+        user_id=account.user_id,
+        account_id=account_id,
+        revoke=gmail_oauth.revoke,
+    )
