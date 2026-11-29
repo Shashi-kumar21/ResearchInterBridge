@@ -192,6 +192,7 @@ EMAIL_ACCOUNT_STATUS_CODES: dict[str, int] = {
     "invalid_email_account": status.HTTP_400_BAD_REQUEST,
     "gmail_disabled": status.HTTP_503_SERVICE_UNAVAILABLE,
     "email_account_missing": status.HTTP_404_NOT_FOUND,
+    "email_account_taken": status.HTTP_409_CONFLICT,
     "token_unreadable": status.HTTP_409_CONFLICT,
     "oauth_redirect_invalid": status.HTTP_400_BAD_REQUEST,
 }
@@ -1769,6 +1770,7 @@ def _email_account_out(account: email_accounts.ConnectedAccount) -> EmailAccount
         display_name=account.display_name,
         scopes=list(account.scopes),
         connected_at=account.connected_at,
+        needs_reauth=account.needs_reauth,
     )
 
 

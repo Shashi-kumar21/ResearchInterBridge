@@ -76,6 +76,7 @@ interface State {
   onSave?: (body: { subject: string; body: string }) => Response;
   accounts?: unknown[];
   gmail?: boolean;
+  accountsFail?: boolean;
 }
 
 function router(state: State) {
@@ -93,6 +94,9 @@ function router(state: State) {
       return Promise.resolve(json({ versions: state.cv }));
     }
     if (url.endsWith("/api/email-accounts")) {
+      if (state.accountsFail) {
+        return Promise.resolve(json({ error: { code: "internal_error", message: "x" } }, 500));
+      }
       return Promise.resolve(json({ accounts: state.accounts ?? [], enabled: state.gmail ?? false }));
     }
     if (url.endsWith("/sender") && method === "PUT") {
@@ -351,6 +355,22 @@ describe("DraftStudio", () => {
       { id: 3, provider: "gmail", email: "asha.rao@gmail.com", display_name: "Asha Rao", scopes: [], connected_at: "2026-11-29T10:00:00Z" },
       { id: 4, provider: "gmail", email: "asha.lab@gmail.com", display_name: null, scopes: [], connected_at: "2026-11-29T10:00:00Z" },
     ];
+
+    it("offers a retry when the account list fails instead of hiding the picker (QA nit on #59)", async () => {
+      const state = ready({ gmail: true, accounts: ACCOUNTS, accountsFail: true });
+      fetchMock.mockImplementation(router(state));
+      const user = userEvent.setup();
+      render(<DraftStudio />);
+      await openJane(user);
+
+      expect(screen.getByText(/Gmail accounts could not be loaded/)).toBeVisible();
+      expect(screen.queryByLabelText("Send from")).toBeNull();
+
+      state.accountsFail = false;
+      await user.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByLabelText("Send from")).toBeVisible();
+      expect(screen.queryByText(/could not be loaded/)).toBeNull();
+    });
 
     it("is hidden when Gmail is off on this server", async () => {
       fetchMock.mockImplementation(router(ready()));

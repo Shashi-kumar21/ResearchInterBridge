@@ -87,6 +87,8 @@ class ConnectedAccount:
     scopes: tuple[str, ...]
     connected_at: str
     updated_at: str
+    #: Google refused the stored token; the student must reconnect (ADR-028).
+    needs_reauth: bool = False
 
 
 def save_account(
@@ -108,6 +110,17 @@ def save_account(
     encrypted = vault.encrypt(refresh_token)
     stamp = db.utc_now()
     with db.transaction(connection):
+        # One Gmail account belongs to one student (ADR-028). The grant is not
+        # revoked here: revoking it would also cut off the student who owns it.
+        taken = connection.execute(
+            "SELECT 1 FROM connected_email_accounts WHERE google_sub = ? AND user_id != ?",
+            (google_sub, user_id),
+        ).fetchone()
+        if taken is not None:
+            raise EmailAccountError(
+                "that Gmail account is already connected to another student's account.",
+                code="email_account_taken",
+            )
         connection.execute(
             "INSERT INTO connected_email_accounts (user_id, provider, google_sub, email, "
             "display_name, refresh_token_enc, scopes, token_expires_at, connected_at, updated_at) "
@@ -115,7 +128,7 @@ def save_account(
             "ON CONFLICT (user_id, google_sub) DO UPDATE SET email = excluded.email, "
             "display_name = excluded.display_name, refresh_token_enc = excluded.refresh_token_enc, "
             "scopes = excluded.scopes, token_expires_at = excluded.token_expires_at, "
-            "updated_at = excluded.updated_at",
+            "needs_reauth = 0, updated_at = excluded.updated_at",
             (
                 user_id,
                 google_sub,
@@ -167,6 +180,25 @@ def refresh_token(
     """The decrypted refresh token, for the send path only. Never log the result."""
 
     return vault.decrypt(str(_owned_row(connection, user_id, account_id)["refresh_token_enc"]))
+
+
+def mark_needs_reauth(connection: sqlite3.Connection, *, account_id: int) -> None:
+    """Flag an account whose refresh token Google refused (QA point 7 on Phase 10)."""
+
+    with db.transaction(connection):
+        connection.execute(
+            "UPDATE connected_email_accounts SET needs_reauth = 1, updated_at = ? WHERE id = ?",
+            (db.utc_now(), account_id),
+        )
+        db.record_audit_event(
+            connection,
+            actor="system",
+            action="email_account.needs_reauth",
+            outcome="success",
+            target_type="email_account",
+            target_id=str(account_id),
+            metadata={"provider": "gmail"},
+        )
 
 
 def disconnect(
@@ -270,4 +302,5 @@ def _row_to_account(row: sqlite3.Row) -> ConnectedAccount:
         scopes=tuple(str(row["scopes"]).split()),
         connected_at=str(row["connected_at"]),
         updated_at=str(row["updated_at"]),
+        needs_reauth=bool(row["needs_reauth"]),
     )

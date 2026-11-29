@@ -562,6 +562,7 @@ def test_export_returns_the_account_structure_without_secrets(client: TestClient
         "llm",
         "email_drafts",
         "email_accounts",
+        "email_sends",
     }
     assert body["account"]["email"] == EMAIL
     assert body["profile"] is None

@@ -244,6 +244,21 @@ class EmailAccountError(ResearchInterBridgeError):
         self.code = code
 
 
+class SendError(ResearchInterBridgeError):
+    """A send request that cannot be served (stable ``code``).
+
+    ``retry_after`` (whole seconds) is set for the send caps, so the client can
+    show when the next send is possible.
+    """
+
+    def __init__(
+        self, message: str, *, code: str = "invalid_send", retry_after: int | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retry_after = None if retry_after is None else max(1, int(retry_after))
+
+
 class FacultyNotFoundError(DiscoveryError):
     """A faculty id that is not in the shared cache."""
 

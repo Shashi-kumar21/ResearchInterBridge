@@ -709,6 +709,8 @@ class EmailAccountOut(BaseModel):
     display_name: str | None
     scopes: list[str]
     connected_at: str
+    #: Google refused the stored token: reconnect before sending from it.
+    needs_reauth: bool
 
 
 class EmailAccountListOut(BaseModel):

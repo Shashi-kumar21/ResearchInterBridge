@@ -43,6 +43,7 @@ from . import (
     llm,
     profiles,
     result_reuse,
+    sends,
     shortlist,
 )
 from .errors import AuthError, ConsentError
@@ -642,6 +643,7 @@ def export_account_data(connection: sqlite3.Connection, user_id: int) -> dict[st
         "llm": llm.export_payload(connection, user_id),
         "email_drafts": drafts.export_payload(connection, user_id),
         "email_accounts": email_accounts.export_payload(connection, user_id),
+        "email_sends": sends.export_payload(connection, user_id),
     }
 
 
