@@ -41,6 +41,26 @@ _CONTACT_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 LLM_PROVIDERS = frozenset({"off", "mock"})
 
 
+def _validate_token_keys(key: str | None, old_keys: tuple[str, ...]) -> None:
+    """Every key must be a valid Fernet key; the messages never echo a key."""
+
+    from cryptography.fernet import Fernet  # imported here: only Gmail needs it
+
+    if not key:
+        raise ConfigError(
+            f"{_setting_name('gmail_enabled')} is true but {_setting_name('token_key')} is "
+            'not set. Generate one with: python -c "from cryptography.fernet import Fernet; '
+            'print(Fernet.generate_key().decode())"'
+        )
+    for name, value in [("token_key", key), *(("token_old_keys", old) for old in old_keys)]:
+        try:
+            Fernet(value.encode("ascii"))
+        except (ValueError, TypeError, UnicodeEncodeError) as exc:
+            raise ConfigError(
+                f"{_setting_name(name)} is not a valid key (expected 32 url-safe base64 bytes)."
+            ) from exc
+
+
 def _setting_name(key: str) -> str:
     return f"{ENV_PREFIX}{key.upper()}"
 
@@ -92,6 +112,9 @@ class Settings:
     llm_timeout_seconds: float = 20.0
     llm_daily_tokens_per_user: int = 20_000
     llm_daily_tokens_total: int = 200_000
+    gmail_enabled: bool = False
+    token_key: str | None = field(default=None, repr=False)
+    token_old_keys: tuple[str, ...] = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
         if self.log_level not in LOG_LEVELS:
@@ -126,6 +149,9 @@ class Settings:
             )
         if self.llm_timeout_seconds <= 0:
             raise ConfigError(f"{_setting_name('llm_timeout_seconds')} must be greater than 0.")
+        if self.gmail_enabled:
+            # Refuse to start rather than store a token we could not protect.
+            _validate_token_keys(self.token_key, self.token_old_keys)
         for name in ("llm_daily_tokens_per_user", "llm_daily_tokens_total"):
             if getattr(self, name) < 0:
                 raise ConfigError(f"{_setting_name(name)} must be zero or more.")
@@ -172,6 +198,9 @@ class Settings:
             llm_timeout_seconds=_read_float(source, "LLM_TIMEOUT_SECONDS", 20.0),
             llm_daily_tokens_per_user=int(_read_float(source, "LLM_DAILY_TOKENS_PER_USER", 20_000)),
             llm_daily_tokens_total=int(_read_float(source, "LLM_DAILY_TOKENS_TOTAL", 200_000)),
+            gmail_enabled=_read_bool(source, "GMAIL_ENABLED", False),
+            token_key=_read_raw(source, "TOKEN_KEY"),
+            token_old_keys=_read_list(source, "TOKEN_OLD_KEYS"),
         )
 
 

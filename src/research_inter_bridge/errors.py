@@ -236,6 +236,14 @@ class DraftError(ResearchInterBridgeError):
         self.code = code
 
 
+class EmailAccountError(ResearchInterBridgeError):
+    """A connected-account request that cannot be served (stable ``code``)."""
+
+    def __init__(self, message: str, *, code: str = "invalid_email_account") -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class FacultyNotFoundError(DiscoveryError):
     """A faculty id that is not in the shared cache."""
 
