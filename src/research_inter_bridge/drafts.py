@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
-from . import cv, db, discovery, lint, profiles
+from . import cv, db, discovery, email_accounts, lint, profiles
 from . import faculty as faculty_service
 from .cv_suggestions import _line_match
 from .errors import CvVersionNotFoundError, DraftError
@@ -63,6 +63,8 @@ class DraftVersion:
     body: str
     recipient: str | None
     cv_version_id: int | None
+    #: The connected Gmail account this version is sent from (ADR-027).
+    sender_account_id: int | None
     #: Every professor-specific claim and the page it came from.
     evidence: tuple[dict[str, str], ...]
     #: Missing or unverified details, so the student is warned, not misled.
@@ -135,6 +137,7 @@ def generate(
             "No verified, current email for this professor; the draft cannot be sent "
             "until one is verified."
         )
+    sender = _default_sender(connection, user_id, faculty_id)
     return _store(
         connection,
         user_id=user_id,
@@ -146,7 +149,53 @@ def generate(
         cv_version_id=attachment.id if attachment else None,
         evidence=evidence,
         flags=flags,
+        sender_account_id=sender,
     )
+
+
+def set_sender(
+    connection: sqlite3.Connection, *, user_id: int, draft_id: int, account_id: int | None
+) -> Draft:
+    """Choose the connected Gmail account to send from, as a new version.
+
+    Only the student's own connected accounts can be chosen. A change creates a
+    new version, so any approval is cleared (it is part of the content hash).
+    """
+
+    draft = get_draft(connection, user_id=user_id, draft_id=draft_id)
+    if account_id is not None:
+        email_accounts.get_account(connection, user_id=user_id, account_id=account_id)
+    current = draft.current
+    if current.sender_account_id == account_id:
+        return draft
+    return _store(
+        connection,
+        user_id=user_id,
+        faculty_id=draft.target_id,
+        source="edited",
+        subject=current.subject,
+        body=current.body,
+        recipient=current.recipient,
+        cv_version_id=current.cv_version_id,
+        evidence=list(current.evidence),
+        flags=list(current.flags),
+        sender_account_id=account_id,
+    )
+
+
+def _default_sender(connection: sqlite3.Connection, user_id: int, faculty_id: int) -> int | None:
+    """Keep the draft's existing sender, else the only connected account, else none."""
+
+    previous = connection.execute(
+        "SELECT v.sender_account_id FROM email_drafts AS d JOIN draft_versions AS v "
+        "ON v.draft_id = d.id WHERE d.user_id = ? AND d.target_id = ? "
+        "ORDER BY v.version_no DESC LIMIT 1",
+        (user_id, faculty_id),
+    ).fetchone()
+    if previous is not None and previous[0] is not None:
+        return int(previous[0])
+    accounts = email_accounts.list_accounts(connection, user_id=user_id)
+    return accounts[0].id if len(accounts) == 1 else None
 
 
 def edit(
@@ -182,6 +231,7 @@ def edit(
         cv_version_id=current.cv_version_id,
         evidence=list(current.evidence),
         flags=list(current.flags),
+        sender_account_id=current.sender_account_id,
     )
 
 
@@ -552,10 +602,23 @@ def normalised_body_hash(body: str) -> str:
     return hashlib.sha256(" ".join(_tokens(body)).encode("utf-8")).hexdigest()
 
 
-def content_hash(subject: str, body: str, recipient: str | None, cv_version_id: int | None) -> str:
-    """The exact content an approval will bind to (8c)."""
+def content_hash(
+    subject: str,
+    body: str,
+    recipient: str | None,
+    cv_version_id: int | None,
+    sender_account_id: int | None = None,
+) -> str:
+    """The exact content an approval binds to: text, recipient, attachment, sender.
 
-    payload = json.dumps([subject, body, recipient, cv_version_id], ensure_ascii=False)
+    The sender joins the hash only when one is set, so hashes stored before
+    Phase 9c (no sender) stay valid.
+    """
+
+    parts: list[object] = [subject, body, recipient, cv_version_id]
+    if sender_account_id is not None:
+        parts.append(sender_account_id)
+    payload = json.dumps(parts, ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -571,9 +634,10 @@ def _store(
     cv_version_id: int | None,
     evidence: list[dict[str, str]],
     flags: list[str],
+    sender_account_id: int | None = None,
 ) -> Draft:
     stamp = db.utc_now()
-    content = content_hash(subject, body, recipient, cv_version_id)
+    content = content_hash(subject, body, recipient, cv_version_id, sender_account_id)
     with db.transaction(connection):
         connection.execute(
             "INSERT INTO email_drafts (user_id, target_type, target_id, created_at, updated_at) "
@@ -596,8 +660,9 @@ def _store(
         )
         connection.execute(
             "INSERT INTO draft_versions (draft_id, user_id, version_no, source, subject, body, "
-            "recipient, cv_version_id, evidence_json, flags_json, body_norm_sha256, "
-            "content_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "recipient, cv_version_id, sender_account_id, evidence_json, flags_json, "
+            "body_norm_sha256, content_sha256, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 draft_id,
                 user_id,
@@ -607,6 +672,7 @@ def _store(
                 body,
                 recipient,
                 cv_version_id,
+                sender_account_id,
                 json.dumps(evidence, ensure_ascii=False),
                 json.dumps(list(dict.fromkeys(flags)), ensure_ascii=False),
                 normalised_body_hash(body),
@@ -639,6 +705,9 @@ def _row_to_version(row: sqlite3.Row) -> DraftVersion:
         body=str(row["body"]),
         recipient=None if row["recipient"] is None else str(row["recipient"]),
         cv_version_id=None if row["cv_version_id"] is None else int(row["cv_version_id"]),
+        sender_account_id=None
+        if row["sender_account_id"] is None
+        else int(row["sender_account_id"]),
         evidence=tuple(json.loads(row["evidence_json"])),
         flags=tuple(json.loads(row["flags_json"])),
         body_norm_sha256=str(row["body_norm_sha256"]),
@@ -660,12 +729,29 @@ def references(version: DraftVersion) -> tuple[str, ...]:
 
 
 def lint_draft(
-    connection: sqlite3.Connection, *, user_id: int, draft_id: int
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    draft_id: int,
+    require_sender: bool = False,
 ) -> tuple[lint.Finding, ...]:
-    """§14.2 findings for the draft's current version (one indexed duplicate lookup)."""
+    """§14.2 findings for the draft's current version (one indexed duplicate lookup).
+
+    ``require_sender`` is set when Gmail is enabled: a draft can then only be
+    approved with a chosen account, whose real address and display name are
+    checked (``sender_noreply``, ``sender_name_missing``).
+    """
 
     draft = get_draft(connection, user_id=user_id, draft_id=draft_id)
     version = draft.current
+    sender = None
+    if version.sender_account_id is not None:
+        try:
+            sender = email_accounts.get_account(
+                connection, user_id=user_id, account_id=version.sender_account_id
+            )
+        except email_accounts.EmailAccountError:
+            sender = None
     return lint.lint(
         lint.LintInput(
             subject=version.subject,
@@ -674,6 +760,11 @@ def lint_draft(
             attachment_kinds=("cv",) if version.cv_version_id is not None else (),
             duplicate_draft_ids=duplicates(connection, user_id=user_id, draft_id=draft_id),
             references=references(version),
+            # Google's profile name; None (no name on the Google account) is not
+            # checked here: Phase 10 falls back to the student's own name.
+            sender_name=None if sender is None else sender.display_name,
+            sender_address=None if sender is None else sender.email,
+            require_sender=require_sender,
         )
     )
 
@@ -690,7 +781,13 @@ def live_content_hash(version: DraftVersion) -> str:
     the stored ``content_sha256`` can be stale (QA n3 on #51).
     """
 
-    return content_hash(version.subject, version.body, version.recipient, version.cv_version_id)
+    return content_hash(
+        version.subject,
+        version.body,
+        version.recipient,
+        version.cv_version_id,
+        version.sender_account_id,
+    )
 
 
 def _valid_approval(
@@ -721,6 +818,7 @@ def approve(
     draft_id: int,
     version_no: int,
     now: datetime | None = None,
+    require_sender: bool = False,
 ) -> Draft:
     """Approve the exact version the student reviewed, after every check passes.
 
@@ -750,7 +848,9 @@ def approve(
             "after it is verified again.",
             code="draft_recipient_unverified",
         )
-    blocked = lint.blocking(lint_draft(connection, user_id=user_id, draft_id=draft_id))
+    blocked = lint.blocking(
+        lint_draft(connection, user_id=user_id, draft_id=draft_id, require_sender=require_sender)
+    )
     if blocked:
         raise DraftError(
             "fix these before approving: " + ", ".join(f.code for f in blocked) + ".",

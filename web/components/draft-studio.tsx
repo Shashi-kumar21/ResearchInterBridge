@@ -436,7 +436,8 @@ export function DraftStudio() {
                     <button
                       type="button"
                       className="button button-quiet"
-                      disabled={busy}
+                      disabled={busy || dirty}
+                      title={dirty ? "Save or discard your changes first." : undefined}
                       aria-label={`Use version ${version.version_no}`}
                       onClick={() => {
                         setSubject(version.subject);

@@ -133,6 +133,7 @@ def new_draft(client: TestClient, professor: int) -> dict:
         ("put", "/api/drafts/1"),
         ("post", "/api/drafts/1/approve"),
         ("delete", "/api/drafts/1/approval"),
+        ("put", "/api/drafts/1/sender"),
     ],
 )
 def test_draft_routes_require_a_session(client: TestClient, method: str, path: str) -> None:
