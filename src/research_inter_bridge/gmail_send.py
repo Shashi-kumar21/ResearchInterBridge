@@ -18,6 +18,13 @@ Rules enforced here:
     automatically. The send row becomes ``unknown`` (QA point 5).
   * ``gmail_rejected``: any other 4xx (for example a malformed message). Not
     retryable.
+  * ``gmail_service_misconfigured``: the operator's Google project is wrong
+    (Gmail API disabled, bad client id or secret). Not retryable, logged at
+    ERROR, and the student's account is **not** flagged (QA n1 on #62).
+
+  A send that returns HTTP 500 is treated as ``gmail_outcome_unknown``: the
+  backend may have processed it. Only 502, 503 and 504 are retried
+  (QA n2 on #62).
 * **Nothing secret in logs.** Only status codes and error reasons are logged.
 * **The client Message-ID** is set in the message (10b) and stored before the
   call (10a). With the ``gmail.send`` scope alone the API cannot read the
@@ -53,6 +60,10 @@ RATE_REASONS = frozenset(
     {"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded"}
 )
 RETRYABLE = frozenset({"gmail_rate_limited", "gmail_unavailable"})
+#: Operator configuration errors: never blamed on the student's account.
+MISCONFIGURED_REASONS = frozenset(
+    {"accessNotConfigured", "SERVICE_DISABLED", "invalid_client", "API_KEY_INVALID"}
+)
 
 
 class GmailError(SendError):
@@ -115,10 +126,24 @@ def _reasons(payload: Mapping[str, object]) -> set[str]:
     if not isinstance(error, dict):
         return set()
     found = {str(error.get("status", ""))}
-    for item in error.get("errors") or []:
-        if isinstance(item, dict) and item.get("reason"):
-            found.add(str(item["reason"]))
+    for key in ("errors", "details"):
+        for item in error.get(key) or []:
+            if isinstance(item, dict) and item.get("reason"):
+                found.add(str(item["reason"]))
     return found - {""}
+
+
+def _misconfigured(status: int, reasons: set[str]) -> GmailError:
+    logger.error(
+        "gmail service misconfigured status=%s reasons=%s; check the Google Cloud project "
+        "(Gmail API enabled, RIB_GOOGLE_CLIENT_ID/SECRET)",
+        status,
+        sorted(reasons),
+    )
+    return GmailError(
+        "sending is temporarily unavailable on this server; the operator has been alerted.",
+        code="gmail_service_misconfigured",
+    )
 
 
 def access_token(refresh_token: str, settings: Settings, *, call: HttpCall | None = None) -> str:
@@ -146,6 +171,8 @@ def access_token(refresh_token: str, settings: Settings, *, call: HttpCall | Non
     if status == 200 and isinstance(token, str) and token:
         return token
     reasons = _reasons(payload)
+    if reasons & MISCONFIGURED_REASONS:
+        raise _misconfigured(status, reasons)
     logger.warning("gmail token refresh failed status=%s reasons=%s", status, sorted(reasons))
     if status in (400, 401) and reasons & {"invalid_grant", "unauthorized_client"}:
         raise GmailError(
@@ -154,7 +181,7 @@ def access_token(refresh_token: str, settings: Settings, *, call: HttpCall | Non
         )
     if status >= 500 or status == 429:
         raise GmailError("Google is not answering right now.", code="gmail_unavailable")
-    raise GmailError("Google refused the sign-in for this account.", code="gmail_reauth_needed")
+    raise GmailError("Google refused the token request.", code="gmail_rejected")
 
 
 def send_raw(token: str, raw: bytes, *, call: HttpCall | None = None) -> str:
@@ -180,20 +207,27 @@ def send_raw(token: str, raw: bytes, *, call: HttpCall | None = None) -> str:
     if status == 200 and isinstance(message_id, str) and message_id:
         return message_id
     reasons = _reasons(payload)
+    if reasons & MISCONFIGURED_REASONS:
+        raise _misconfigured(status, reasons)
     logger.warning("gmail send failed status=%s reasons=%s", status, sorted(reasons))
-    if status == 200:
+    if status in (200, 500):
         raise GmailError(
-            "Gmail accepted the email but returned no id; it may have been sent.",
+            "Gmail did not confirm the email; it may have been sent.",
             code="gmail_outcome_unknown",
         )
     if status == 429 or (status == 403 and reasons & RATE_REASONS):
         raise GmailError("Gmail's sending limit was reached; try later.", code="gmail_rate_limited")
-    if status in (401, 403):
+    if status == 401 or (status == 403 and "insufficientPermissions" in reasons):
         raise GmailError(
             "Gmail refused this account's permission; reconnect it.", code="gmail_reauth_needed"
         )
-    if status >= 500:
+    if status in (502, 503, 504):
         raise GmailError("Gmail is not answering right now.", code="gmail_unavailable")
+    if status > 500:
+        raise GmailError(
+            "Gmail did not confirm the email; it may have been sent.",
+            code="gmail_outcome_unknown",
+        )
     raise GmailError("Gmail rejected this email.", code="gmail_rejected")
 
 

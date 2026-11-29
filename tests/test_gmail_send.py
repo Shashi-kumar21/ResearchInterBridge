@@ -123,6 +123,7 @@ def test_a_send_refreshes_in_memory_and_posts_base64url_raw(
         ((401, {"error": "unauthorized_client"}), "gmail_reauth_needed"),
         ((503, {}), "gmail_unavailable"),
         (gmail_send.TransportError(sent=True), "gmail_unavailable"),
+        ((401, {"error": "invalid_client"}), "gmail_service_misconfigured"),
     ],
 )
 def test_token_refresh_failures_map_to_codes(
@@ -157,7 +158,27 @@ def test_token_refresh_failures_map_to_codes(
         ),
         ((401, {}), "gmail_reauth_needed", False),
         ((400, {"error": {"errors": [{"reason": "invalidArgument"}]}}), "gmail_rejected", False),
-        ((500, {}), "gmail_unavailable", True),
+        ((500, {}), "gmail_outcome_unknown", False),
+        ((503, {}), "gmail_unavailable", True),
+        ((403, {"error": {"errors": [{"reason": "forbidden"}]}}), "gmail_rejected", False),
+        (
+            (
+                403,
+                {
+                    "error": {
+                        "status": "PERMISSION_DENIED",
+                        "details": [{"reason": "SERVICE_DISABLED"}],
+                    }
+                },
+            ),
+            "gmail_service_misconfigured",
+            False,
+        ),
+        (
+            (403, {"error": {"errors": [{"reason": "accessNotConfigured"}]}}),
+            "gmail_service_misconfigured",
+            False,
+        ),
         ((200, {}), "gmail_outcome_unknown", False),
         (gmail_send.TransportError(sent=False), "gmail_unavailable", True),
         (gmail_send.TransportError(sent=True), "gmail_outcome_unknown", False),
@@ -237,3 +258,22 @@ def test_the_transport_tells_never_sent_from_maybe_sent(
         gmail_send.http_call(gmail_send.SEND_URL, b"{}", {}, 1.0)
 
     assert excinfo.value.sent is sent
+
+
+def test_an_operator_misconfiguration_never_flags_the_students_account(
+    connection: sqlite3.Connection,
+    account: tuple[int, int],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    user, account_id = account
+    caplog.set_level(logging.ERROR)
+
+    with pytest.raises(gmail_send.GmailError) as excinfo:
+        send(connection, account, tmp_path, FakeGoogle(token=(401, {"error": "invalid_client"})))
+
+    assert excinfo.value.code == "gmail_service_misconfigured"
+    assert not email_accounts.get_account(
+        connection, user_id=user, account_id=account_id
+    ).needs_reauth
+    assert "misconfigured" in caplog.text

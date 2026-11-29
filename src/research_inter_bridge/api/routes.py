@@ -23,6 +23,7 @@ from .. import (
     profiles,
     ratelimit,
     recommendations,
+    sends,
 )
 from .. import cv as cv_service
 from .. import drafts as drafts_service
@@ -114,6 +115,10 @@ from .schemas import (
     PublicationDetailOut,
     PublicationOut,
     RegisterRequest,
+    SendAllowanceOut,
+    SendListOut,
+    SendOut,
+    SendRequest,
     SessionOut,
     ShortlistChangeOut,
     ShortlistChangeRequest,
@@ -195,6 +200,20 @@ EMAIL_ACCOUNT_STATUS_CODES: dict[str, int] = {
     "email_account_taken": status.HTTP_409_CONFLICT,
     "token_unreadable": status.HTTP_409_CONFLICT,
     "oauth_redirect_invalid": status.HTTP_400_BAD_REQUEST,
+}
+
+SEND_STATUS_CODES: dict[str, int] = {
+    "invalid_send": status.HTTP_400_BAD_REQUEST,
+    "send_missing": status.HTTP_404_NOT_FOUND,
+    "send_not_approved": status.HTTP_409_CONFLICT,
+    "send_sender_missing": status.HTTP_409_CONFLICT,
+    "send_reauth_needed": status.HTTP_409_CONFLICT,
+    "send_outcome_unknown": status.HTTP_409_CONFLICT,
+    "send_already_undone": status.HTTP_409_CONFLICT,
+    "too_late": status.HTTP_409_CONFLICT,
+    "send_limit_hour": status.HTTP_429_TOO_MANY_REQUESTS,
+    "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
+    "send_limit_global": status.HTTP_429_TOO_MANY_REQUESTS,
 }
 
 SHORTLIST_STATUS_CODES: dict[str, int] = {
@@ -1869,3 +1888,84 @@ def disconnect_email_account(
         account_id=account_id,
         revoke=gmail_oauth.revoke,
     )
+
+
+# --------------------------------------------------------------------------- #
+# sending (Phase 10, ADR-028)
+# --------------------------------------------------------------------------- #
+
+
+def _send_out(send: sends.Send) -> SendOut:
+    return SendOut(
+        id=send.id,
+        draft_id=send.draft_id,
+        version_no=send.version_no,
+        status=send.status,  # type: ignore[arg-type]
+        send_after=send.send_after,
+        attempts=send.attempts,
+        error_code=send.error_code,
+        created_at=send.created_at,
+        updated_at=send.updated_at,
+    )
+
+
+def _check_send_budget(connection: sqlite3.Connection, user_id: int) -> None:
+    ratelimit.check(connection, rule=ratelimit.SEND_RULE, client=ratelimit.user_subject(user_id))
+
+
+@router.post(
+    "/drafts/{draft_id}/send",
+    response_model=SendOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["sending"],
+)
+def send_email_draft(
+    draft_id: Annotated[int, Path(ge=1)],
+    payload: SendRequest,
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+) -> SendOut:
+    """Queue the approved version. It is sent after a 60-second undo window."""
+
+    _check_send_budget(connection, account.user_id)
+    if not settings.gmail_enabled:
+        raise email_accounts.EmailAccountError(
+            "Gmail sending is turned off on this server.", code="gmail_disabled"
+        )
+    send = sends.queue(
+        connection,
+        user_id=account.user_id,
+        draft_id=draft_id,
+        confirm_resend=payload.confirm_resend,
+    )
+    return _send_out(send)
+
+
+@router.get("/drafts/{draft_id}/sends", response_model=SendListOut, tags=["sending"])
+def list_draft_sends(
+    draft_id: Annotated[int, Path(ge=1)],
+    account: CurrentAccount,
+    connection: Connection,
+    response: Response,
+) -> SendListOut:
+    response.headers["Cache-Control"] = "no-store"
+    drafts_service.get_draft(connection, user_id=account.user_id, draft_id=draft_id)
+    left = sends.allowance(connection, user_id=account.user_id)
+    return SendListOut(
+        sends=[
+            _send_out(item)
+            for item in sends.for_draft(connection, user_id=account.user_id, draft_id=draft_id)
+        ],
+        allowance=SendAllowanceOut(hour_left=left.hour_left, day_left=left.day_left),
+    )
+
+
+@router.delete("/sends/{send_id}", response_model=SendOut, tags=["sending"])
+def undo_send(
+    send_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> SendOut:
+    """Undo a queued send; 409 ``too_late`` once it is being sent."""
+
+    _check_send_budget(connection, account.user_id)
+    return _send_out(sends.cancel(connection, user_id=account.user_id, send_id=send_id))

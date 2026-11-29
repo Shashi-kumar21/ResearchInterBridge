@@ -113,6 +113,9 @@ class Settings:
     llm_daily_tokens_per_user: int = 20_000
     llm_daily_tokens_total: int = 200_000
     gmail_enabled: bool = False
+    #: Run the in-process send worker (ADR-028). Off only for tests or a
+    #: dedicated web-only process.
+    send_worker: bool = True
     token_key: str | None = field(default=None, repr=False)
     token_old_keys: tuple[str, ...] = field(default=(), repr=False)
     google_client_id: str | None = None
@@ -219,6 +222,7 @@ class Settings:
             llm_daily_tokens_per_user=int(_read_float(source, "LLM_DAILY_TOKENS_PER_USER", 20_000)),
             llm_daily_tokens_total=int(_read_float(source, "LLM_DAILY_TOKENS_TOTAL", 200_000)),
             gmail_enabled=_read_bool(source, "GMAIL_ENABLED", False),
+            send_worker=_read_bool(source, "SEND_WORKER", True),
             token_key=_read_raw(source, "TOKEN_KEY"),
             token_old_keys=_read_list(source, "TOKEN_OLD_KEYS"),
             google_client_id=_read_raw(source, "GOOGLE_CLIENT_ID"),
