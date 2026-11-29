@@ -1,9 +1,10 @@
 "use client";
 
 // Send, undo and status for one approved draft (Phase 10e, ADR-028).
-// No polling loop: the list is fetched when the panel opens, the 60-second
-// countdown is computed locally, and the status is fetched once after the
-// undo window ends (plus a manual "Check status" button).
+// No polling loop: the list is fetched when the panel opens and the 60-second
+// countdown is computed locally. After the undo window the status is checked
+// at most three times (+5 s, +10 s, +20 s, because the worker polls every 5 s),
+// then a manual "Check status" button takes over.
 
 import { useCallback, useEffect, useState } from "react";
 
@@ -17,8 +18,8 @@ import {
 } from "@/lib/api";
 import { describeSend, describeSendError, secondsUntil, UNKNOWN_OUTCOME } from "@/lib/send-copy";
 
-/** Wait this long after `send_after` before the single status fetch. */
-const SETTLE_MS = 5000;
+/** Delays of the bounded status checks after `send_after` (QA n1 on #64). */
+const SETTLE_MS = [5000, 10000, 20000] as const;
 
 interface Props {
   readonly draftId: number;
@@ -39,6 +40,8 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [loadToken, setLoadToken] = useState(0);
+  // Settle checks done for one queued row and schedule ("id:send_after").
+  const [checks, setChecks] = useState<{ key: string; count: number }>({ key: "", count: 0 });
 
   const latest = sends[0] ?? null;
 
@@ -76,20 +79,32 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
     };
   }, [draftId, loadToken, fail, onStatus]);
 
-  // While queued: tick the countdown every second (local only), then fetch once.
-  const queuedUntil = latest?.status === "queued" ? latest.send_after : null;
+  // While queued or sending: tick the countdown locally, then check the status
+  // a bounded number of times after the undo window.
+  const pending = latest !== null && (latest.status === "queued" || latest.status === "sending") ? latest : null;
+  const pendingKey = pending ? `${pending.id}:${pending.send_after}` : "";
+  const pendingDue = pending ? new Date(pending.send_after).getTime() : 0;
+  const settled = checks.key === pendingKey ? checks.count : 0;
   useEffect(() => {
-    if (queuedUntil === null) {
+    if (!pendingKey) {
       return;
     }
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    const wait = Math.max(0, new Date(queuedUntil).getTime() - Date.now()) + SETTLE_MS;
-    const settle = window.setTimeout(() => setLoadToken((token) => token + 1), wait);
+    const before = Date.now() < pendingDue;
+    const tick = before ? window.setInterval(() => setNow(Date.now()), 1000) : undefined;
+    let settle: number | undefined;
+    if (settled < SETTLE_MS.length) {
+      const wait = (before ? pendingDue - Date.now() : 0) + (SETTLE_MS[settled] ?? 0);
+      settle = window.setTimeout(() => {
+        setNow(Date.now());
+        setChecks({ key: pendingKey, count: settled + 1 });
+        setLoadToken((token) => token + 1);
+      }, wait);
+    }
     return () => {
       window.clearInterval(tick);
       window.clearTimeout(settle);
     };
-  }, [queuedUntil]);
+  }, [pendingKey, pendingDue, settled]);
 
   function act(action: () => Promise<SendRecord>): void {
     setBusy(true);
@@ -136,6 +151,18 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
   const capped = allowance !== null && (allowance.hour_left === 0 || allowance.day_left === 0);
   const canSend = approvedVersion !== null && !live;
   const countdown = latest?.status === "queued" ? secondsUntil(latest.send_after, now) : 0;
+  // The bounded checks are used up and it is still not settled: offer a manual check.
+  const stuck = pending !== null && countdown === 0 && settled >= SETTLE_MS.length;
+  // The live region gets a stable sentence; the per-second countdown is shown
+  // separately, outside it, so screen readers are not interrupted (QA n2 on #64).
+  const liveText =
+    latest === null
+      ? null
+      : latest.status === "queued" && countdown > 0
+        ? latest.attempts > 0
+          ? "Gmail was busy; it will retry automatically. You can still undo."
+          : "Queued. It will be sent after the 60-second undo window. You can still undo."
+        : describeSend(latest, now);
 
   return (
     <section className="send-panel" aria-labelledby="send-title">
@@ -147,6 +174,11 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
       ) : null}
       {latest ? (
         <p className={latest.status === "unknown" ? "alert" : "hint"} role="status" aria-live="polite">
+          {liveText}
+        </p>
+      ) : null}
+      {latest?.status === "queued" && countdown > 0 ? (
+        <p className="hint" aria-hidden="true" data-testid="send-countdown">
           {describeSend(latest, now)}
         </p>
       ) : null}
@@ -163,13 +195,16 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
           </button>
         </div>
       ) : null}
-      {latest?.status === "sending" ? (
+      {stuck ? (
         <div className="button-row">
           <button
             type="button"
             className="button button-quiet"
             disabled={busy}
-            onClick={() => setLoadToken((token) => token + 1)}
+            onClick={() => {
+              setNow(Date.now());
+              setLoadToken((token) => token + 1);
+            }}
           >
             Check status
           </button>

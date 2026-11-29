@@ -117,7 +117,7 @@ describe("SendPanel", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("shows the sends left, queues with a local countdown and fetches the status once", async () => {
+  it("shows the sends left, queues with a local countdown and fetches the status after the window", async () => {
     const server: Server = { sends: [], allowance: { hour_left: 3, day_left: 10 } };
     serve(server);
     const onStatus = panel();
@@ -129,7 +129,10 @@ describe("SendPanel", () => {
     await flush();
     const post = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === "POST");
     expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ confirm_resend: false });
-    expect(screen.getByRole("status")).toHaveTextContent("Sending in 60 s. You can still undo.");
+    // The live region has a stable sentence; the countdown sits outside it (QA n2 on #64).
+    expect(screen.getByRole("status")).toHaveTextContent("Queued. It will be sent after the 60-second undo window.");
+    expect(screen.getByTestId("send-countdown")).toHaveTextContent("Sending in 60 s. You can still undo.");
+    expect(screen.getByTestId("send-countdown")).toHaveAttribute("aria-hidden", "true");
     expect(onStatus).toHaveBeenLastCalledWith("queued");
     expect(screen.queryByRole("button", { name: "Send this email" })).toBeNull();
 
@@ -137,7 +140,8 @@ describe("SendPanel", () => {
     await act(async () => {
       vi.advanceTimersByTime(3000);
     });
-    expect(screen.getByRole("status")).toHaveTextContent("Sending in 57 s.");
+    expect(screen.getByTestId("send-countdown")).toHaveTextContent("Sending in 57 s.");
+    expect(screen.getByRole("status")).toHaveTextContent("Queued.");
     expect(screen.getByRole("button", { name: "Undo send (57 seconds left)" })).toBeVisible();
     await act(async () => {
       vi.advanceTimersByTime(50_000);
@@ -149,14 +153,68 @@ describe("SendPanel", () => {
       vi.advanceTimersByTime(15_000);
     });
     await flush();
-    expect(gets()).toBe(before + 1); // exactly one fetch after send_after
+    expect(gets()).toBe(before + 1); // one fetch after send_after
     expect(screen.getByRole("status")).toHaveTextContent("Sent on 2026-11-29. It is in your Gmail Sent folder.");
     expect(onStatus).toHaveBeenLastCalledWith("sent");
 
     await act(async () => {
       vi.advanceTimersByTime(600_000);
     });
-    expect(gets()).toBe(before + 1); // idle: nothing more
+    expect(gets()).toBe(before + 1); // settled: nothing more
+  });
+
+  it("re-checks at most three times while still queued, then offers Check status (QA n1 on #64)", async () => {
+    const server: Server = {
+      sends: [record({ send_after: new Date(NOW + 2_000).toISOString() })],
+      allowance: { hour_left: 2, day_left: 9 },
+    };
+    serve(server);
+    panel();
+    await flush();
+    const before = gets();
+
+    for (const delay of [2_000 + 5_000, 10_000, 20_000]) {
+      await act(async () => {
+        vi.advanceTimersByTime(delay);
+      });
+      await flush();
+    }
+    expect(gets()).toBe(before + 3);
+    expect(screen.getByRole("status")).toHaveTextContent("Sending now…");
+    const check = screen.getByRole("button", { name: "Check status" });
+
+    await act(async () => {
+      vi.advanceTimersByTime(600_000);
+    });
+    expect(gets()).toBe(before + 3); // bounded: no more automatic checks
+
+    server.sends = [{ ...server.sends[0]!, status: "sent" }];
+    fireEvent.click(check);
+    await flush();
+    await flush();
+    expect(gets()).toBe(before + 4);
+    expect(screen.getByRole("status")).toHaveTextContent("Sent on");
+    expect(screen.queryByRole("button", { name: "Check status" })).toBeNull();
+  });
+
+  it("checks a row that is already sending when the panel opens", async () => {
+    const server: Server = {
+      sends: [record({ status: "sending", send_after: new Date(NOW - 10_000).toISOString() })],
+      allowance: { hour_left: 2, day_left: 9 },
+    };
+    serve(server);
+    panel();
+    await flush();
+    const before = gets();
+    server.sends = [{ ...server.sends[0]!, status: "sent" }];
+
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await flush();
+
+    expect(gets()).toBe(before + 1);
+    expect(screen.getByRole("status")).toHaveTextContent("Sent on");
   });
 
   it("undoes a queued send", async () => {
