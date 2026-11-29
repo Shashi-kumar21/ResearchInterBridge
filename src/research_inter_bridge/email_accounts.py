@@ -121,26 +121,36 @@ def save_account(
                 "that Gmail account is already connected to another student's account.",
                 code="email_account_taken",
             )
-        connection.execute(
-            "INSERT INTO connected_email_accounts (user_id, provider, google_sub, email, "
-            "display_name, refresh_token_enc, scopes, token_expires_at, connected_at, updated_at) "
-            "VALUES (?, 'gmail', ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (user_id, google_sub) DO UPDATE SET email = excluded.email, "
-            "display_name = excluded.display_name, refresh_token_enc = excluded.refresh_token_enc, "
-            "scopes = excluded.scopes, token_expires_at = excluded.token_expires_at, "
-            "needs_reauth = 0, updated_at = excluded.updated_at",
-            (
-                user_id,
-                google_sub,
-                email.strip().lower(),
-                display_name,
-                encrypted,
-                " ".join(sorted(set(scopes))),
-                token_expires_at,
-                stamp,
-                stamp,
-            ),
-        )
+        try:
+            connection.execute(
+                "INSERT INTO connected_email_accounts (user_id, provider, google_sub, email, "
+                "display_name, refresh_token_enc, scopes, token_expires_at, connected_at, "
+                "updated_at) "
+                "VALUES (?, 'gmail', ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (user_id, google_sub) DO UPDATE SET email = excluded.email, "
+                "display_name = excluded.display_name, "
+                "refresh_token_enc = excluded.refresh_token_enc, "
+                "scopes = excluded.scopes, token_expires_at = excluded.token_expires_at, "
+                "needs_reauth = 0, updated_at = excluded.updated_at",
+                (
+                    user_id,
+                    google_sub,
+                    email.strip().lower(),
+                    display_name,
+                    encrypted,
+                    " ".join(sorted(set(scopes))),
+                    token_expires_at,
+                    stamp,
+                    stamp,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            # Another student connected the same Google account between the
+            # check above and this insert (QA n2 on #60).
+            raise EmailAccountError(
+                "that Gmail account is already connected to another student's account.",
+                code="email_account_taken",
+            ) from exc
         row = connection.execute(
             "SELECT * FROM connected_email_accounts WHERE user_id = ? AND google_sub = ?",
             (user_id, google_sub),
