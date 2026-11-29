@@ -244,6 +244,19 @@ def for_draft(connection: sqlite3.Connection, *, user_id: int, draft_id: int) ->
     )
 
 
+def latest_status(connection: sqlite3.Connection, *, user_id: int) -> dict[int, str]:
+    """Each draft's most recent send status, in one indexed query (for list badges)."""
+
+    return {
+        int(row[0]): str(row[1])
+        for row in connection.execute(
+            "SELECT draft_id, status FROM email_sends WHERE id IN ("
+            "SELECT MAX(id) FROM email_sends WHERE user_id = ? GROUP BY draft_id)",
+            (user_id,),
+        )
+    }
+
+
 def allowance(
     connection: sqlite3.Connection, *, user_id: int, now: datetime | None = None
 ) -> Allowance:

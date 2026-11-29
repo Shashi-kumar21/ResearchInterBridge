@@ -137,7 +137,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="ResearchInterBridge API",
         version="0.1.0",
         description=(
-            "Thin HTTP layer over the same services the CLI uses. No endpoint sends email."
+            "Thin HTTP layer over the same services the CLI uses. Email is sent only for "
+            "an approved draft, after a 60-second undo window."
         ),
         lifespan=lifespan,
     )

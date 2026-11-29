@@ -4,7 +4,7 @@
 // renderable in tests without the App Router. Every draft field is rendered as
 // React text (escaped); nothing uses dangerouslySetInnerHTML.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   ApiError,
@@ -22,12 +22,29 @@ import {
   type EmailAccount,
   type EmailDraft,
   type LintFinding,
+  type SendStatus,
   type ShortlistEntry,
 } from "@/lib/api";
 import { describeApiError } from "@/lib/errors";
 import { formatDate } from "@/lib/format";
 
 import { LoadingPanel, RetryPanel, SignedOutPanel } from "./account-panels";
+import { SendPanel } from "./send-panel";
+
+/** The list badge for a draft's latest send, if any. */
+function sendBadge(status: SendStatus | null | undefined): { label: string; className: string } | null {
+  switch (status) {
+    case "sent":
+      return { label: "Sent", className: "badge-available" };
+    case "queued":
+    case "sending":
+      return { label: "Sending", className: "badge-planned" };
+    case "unknown":
+      return { label: "Check Sent folder", className: "badge-planned" };
+    default:
+      return null;
+  }
+}
 
 type LoadState = "loading" | "ready" | "signed-out" | "failed";
 
@@ -168,7 +185,9 @@ export function DraftStudio() {
     setViewing(null);
     setNotice(message);
     setSummaries((current) => {
+      const previous = current.find((item) => item.id === next.id);
       const row: DraftSummary = {
+        send_status: previous?.send_status ?? null,
         id: next.id,
         target_id: next.target_id,
         target_name: next.target_name,
@@ -252,6 +271,17 @@ export function DraftStudio() {
     );
   }
 
+  const draftId = draft?.id ?? null;
+  const onSendStatus = useCallback(
+    (status: SendStatus | null) => {
+      setSummaries((current) =>
+        current.map((item) => (item.id === draftId ? { ...item, send_status: status } : item)),
+      );
+    },
+    [draftId],
+  );
+  const onSignedOut = useCallback(() => setState("signed-out"), []);
+
   if (state === "loading") {
     return <LoadingPanel message="Loading your drafts and shortlist…" />;
   }
@@ -304,9 +334,17 @@ export function DraftStudio() {
                   <div className="card-head">
                     <h3>{entry.target_name}</h3>
                     {row ? (
-                      <span className={`badge ${row.approved ? "badge-available" : "badge-planned"}`}>
-                        {row.approved ? "Approved" : `Draft v${row.version_no}`}
-                      </span>
+                      (() => {
+                        const sent = sendBadge(row.send_status);
+                        if (sent) {
+                          return <span className={`badge ${sent.className}`}>{sent.label}</span>;
+                        }
+                        return (
+                          <span className={`badge ${row.approved ? "badge-available" : "badge-planned"}`}>
+                            {row.approved ? "Approved" : `Draft v${row.version_no}`}
+                          </span>
+                        );
+                      })()
                     ) : null}
                   </div>
                   {row && row.recipient === null ? (
@@ -339,7 +377,6 @@ export function DraftStudio() {
           {draft.approval ? (
             <p className="draft-approved" role="status">
               Approved version {draft.approval.version_no} on {formatDate(draft.approval.approved_at)}.
-              Nothing has been sent; sending comes later.
             </p>
           ) : (
             <p className="hint">
@@ -498,6 +535,17 @@ export function DraftStudio() {
           </div>
           {!draft.approval && blocking.length > 0 ? (
             <p className="hint">Fix the “Must fix” items above to enable approval.</p>
+          ) : null}
+
+          {gmailEnabled ? (
+            <SendPanel
+              key={draft.id}
+              draftId={draft.id}
+              approvedVersion={draft.approval ? draft.approval.version_no : null}
+              locked={busy || dirty}
+              onStatus={onSendStatus}
+              onSignedOut={onSignedOut}
+            />
           ) : null}
 
           <details>

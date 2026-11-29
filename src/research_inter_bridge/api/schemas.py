@@ -688,6 +688,10 @@ class DraftSummaryOut(BaseModel):
     recipient: str | None
     flag_count: int
     approved: bool
+    #: The latest send's status, or None if never sent (Phase 10).
+    send_status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown"] | None = (
+        None
+    )
     updated_at: str
 
 

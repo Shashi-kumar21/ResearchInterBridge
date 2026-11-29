@@ -416,4 +416,17 @@ describe("DraftStudio", () => {
       expect(screen.getByLabelText("Send from")).toBeDisabled();
     });
   });
+
+  it("shows a Sent badge for a draft whose latest send went out (Phase 10e)", async () => {
+    const summary = {
+      id: 5, target_id: 11, target_name: "Jane Doe", subject: "s", version_no: 2, recipient: "jane.doe@cs.example.edu",
+      flag_count: 0, approved: true, send_status: "sent", updated_at: "2026-11-29T10:00:00Z",
+    };
+    fetchMock.mockImplementation(router(ready({ drafts: [summary] })));
+    render(<DraftStudio />);
+
+    expect(await screen.findByText("Sent")).toBeVisible();
+    expect(screen.queryByText("Approved")).toBeNull();
+  });
 });
+

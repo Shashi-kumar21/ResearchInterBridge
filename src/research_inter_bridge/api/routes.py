@@ -1653,6 +1653,7 @@ def list_email_drafts(
 
     response.headers["Cache-Control"] = "no-store"
     rows = drafts_service.summaries(connection, user_id=account.user_id)
+    statuses = sends.latest_status(connection, user_id=account.user_id)
     return DraftListOut(
         drafts=[
             DraftSummaryOut(
@@ -1664,6 +1665,7 @@ def list_email_drafts(
                 recipient=row.recipient,
                 flag_count=row.flag_count,
                 approved=row.approved,
+                send_status=statuses.get(row.id),  # type: ignore[arg-type]
                 updated_at=row.updated_at,
             )
             for row in rows
@@ -1749,7 +1751,7 @@ def approve_email_draft(
     connection: Connection,
     settings: SettingsDep,
 ) -> DraftOut:
-    """Approve the exact reviewed version. Nothing is sent (sending is Phase 10)."""
+    """Approve the exact reviewed version. Sending is a separate step (POST .../send)."""
 
     _check_draft_budget(connection, account.user_id)
     draft = drafts_service.approve(
