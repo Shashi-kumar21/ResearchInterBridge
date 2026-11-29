@@ -38,6 +38,7 @@ from . import (
     db,
     documents,
     drafts,
+    email_accounts,
     llm,
     profiles,
     result_reuse,
@@ -632,6 +633,7 @@ def export_account_data(connection: sqlite3.Connection, user_id: int) -> dict[st
         "cv_analyses": cv_suggestions.export_payload(connection, user_id),
         "llm": llm.export_payload(connection, user_id),
         "email_drafts": drafts.export_payload(connection, user_id),
+        "email_accounts": email_accounts.export_payload(connection, user_id),
     }
 
 

@@ -561,6 +561,7 @@ def test_export_returns_the_account_structure_without_secrets(client: TestClient
         "cv_analyses",
         "llm",
         "email_drafts",
+        "email_accounts",
     }
     assert body["account"]["email"] == EMAIL
     assert body["profile"] is None
@@ -572,6 +573,7 @@ def test_export_returns_the_account_structure_without_secrets(client: TestClient
     assert body["cv_analyses"] == []
     assert body["llm"] == {"usage": [], "cached_outputs": []}
     assert body["email_drafts"] == []
+    assert body["email_accounts"] == []
     assert body["consents"]["personal_data"] is True
     assert PASSWORD not in response.text
     assert "scrypt" not in response.text

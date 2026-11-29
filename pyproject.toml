@@ -22,6 +22,10 @@ dependencies = [
     # earlier versions have a quadratic-time urlencoded parser
     # (GHSA-5rvq-cxj2-64vf), and Starlette runs it before route authentication.
     "python-multipart>=0.0.30",
+    # Encrypts Gmail refresh tokens at rest (Fernet / MultiFernet for key
+    # rotation, ADR-027). The standard library has no authenticated symmetric
+    # encryption; this is the maintained, audited reference implementation.
+    "cryptography>=44.0.1",
 ]
 
 [project.optional-dependencies]

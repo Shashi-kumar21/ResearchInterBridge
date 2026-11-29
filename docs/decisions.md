@@ -943,3 +943,43 @@ Owner's provider, model and budget choice, plus their own review.
 * The audit records the draft id, version number and content hash, never
   subject or body.
 
+## ADR-027 — Gmail connection: send-only scope, encrypted tokens, Testing mode, several accounts
+
+**Status:** accepted 2026-11-29 · **Decided by:** Owner (options and recommendation by Dev; security checklist from QA) · **Spec:** `task.md` §3.9, §7, §8
+
+**Options and decisions (Owner, 2026-11-29):**
+
+1. Scopes: (a) `gmail.send` now, read access later by incremental consent;
+   (b) send and read now; (c) full mailbox. **Chosen: (a).** Least privilege.
+   `gmail.send` is a "sensitive" scope rather than a "restricted" one, so it
+   avoids the paid security assessment.
+2. Tokens: (a) Fernet-encrypted with the key from `RIB_TOKEN_KEY`; (b) OS
+   keyring; (c) no storage, sign in per send. **Chosen: (a).** The new
+   dependency is `cryptography`, the standard library has no authenticated
+   symmetric encryption.
+3. Google app: (a) Testing mode first (at most 100 test users), verification
+   before public launch; (b) verify before building. **Chosen: (a).**
+4. Accounts: (a) several per student, chosen per draft; (b) exactly one.
+   **Chosen: (a).** Changing the account clears an approval.
+
+**Rules (9a, `email_accounts.py`, `config.py`, migration 18):**
+
+* `RIB_GMAIL_ENABLED` is off by default. When it is on, `RIB_TOKEN_KEY`, and
+  every key in `RIB_TOKEN_OLD_KEYS`, must be a valid Fernet key, or start-up
+  fails with a message that never echoes a key. Keys are `repr=False`.
+* `TokenVault` is a `MultiFernet`: the current key encrypts, and the current
+  plus old keys decrypt. `rotate_tokens()` re-encrypts under the current key.
+* Only the refresh token is stored, and only encrypted, plus its expiry.
+  Access tokens are never persisted. `ConnectedAccount` has no token field;
+  the export carries the provider, address and connection time only, and the
+  audit carries ids only.
+* `UNIQUE (user_id, google_sub)`. Reconnecting updates the existing row.
+* `disconnect` and `revoke_all` call the provider's revoke first, then delete
+  even if the revoke fails. The failure is logged by account id and error
+  type, never with the token.
+
+**Next (9b to 9d):** OAuth with single-use, session-bound, 10-minute state
+and a server-side PKCE S256 verifier; an exact redirect allow-list; a check
+that the email is verified; rate limits on the OAuth routes; revoke on account
+deletion; account choice on drafts; the settings screen.
+

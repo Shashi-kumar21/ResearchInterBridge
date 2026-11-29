@@ -736,6 +736,32 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=18,
+        name="connected_email_accounts",
+        statements=(
+            # task.md §7 / ADR-027. Per-user. Only the refresh token is stored,
+            # and only encrypted (Fernet); access tokens are never persisted.
+            """
+            CREATE TABLE IF NOT EXISTS connected_email_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                provider TEXT NOT NULL CHECK (provider IN ('gmail')),
+                google_sub TEXT NOT NULL,
+                email TEXT NOT NULL,
+                display_name TEXT,
+                refresh_token_enc TEXT NOT NULL,
+                scopes TEXT NOT NULL,
+                token_expires_at TEXT,
+                connected_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (user_id, google_sub)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_connected_accounts_user "
+            "ON connected_email_accounts (user_id)",
+        ),
+    ),
 )
 
 
