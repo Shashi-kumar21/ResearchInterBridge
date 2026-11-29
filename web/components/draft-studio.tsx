@@ -112,6 +112,30 @@ export function DraftStudio() {
   const dirty = draft !== null && (subject !== draft.current.subject || body !== draft.current.body);
   const blocking = draft ? draft.lint.filter((finding) => finding.level === "block") : [];
 
+  // Warn before the tab closes or navigates away with unsaved edits (QA n2 on #54).
+  useEffect(() => {
+    if (!dirty) {
+      return;
+    }
+    function guard(event: BeforeUnloadEvent): void {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [dirty]);
+
+  /** Confirm before Regenerate replaces the text and clears an approval (QA n1 on #54). */
+  function regenerate(current: EmailDraft): void {
+    const message = current.approval
+      ? "Regenerate replaces this draft with a fresh one built from verified facts and clears your approval. Earlier versions stay in the history. Continue?"
+      : "Regenerate replaces this draft with a fresh one built from verified facts. Earlier versions stay in the history. Continue?";
+    if (!window.confirm(message)) {
+      return;
+    }
+    run(() => createDraft(current.target_id), () => "Regenerated from verified facts as a new version.");
+  }
+
   function fail(failure: unknown): void {
     if (isSessionLost(failure)) {
       setState("signed-out");
@@ -329,9 +353,7 @@ export function DraftStudio() {
               type="button"
               className="button button-quiet"
               disabled={busy || dirty}
-              onClick={() =>
-                run(() => createDraft(draft.target_id), () => "Regenerated from verified facts as a new version.")
-              }
+              onClick={() => regenerate(draft)}
             >
               Regenerate
             </button>
@@ -345,8 +367,8 @@ export function DraftStudio() {
             <>
               <h3>Missing or unverified details</h3>
               <ul>
-                {draft.current.flags.map((flag) => (
-                  <li key={flag}>{flag}</li>
+                {draft.current.flags.map((flag, index) => (
+                  <li key={`${index}-${flag}`}>{flag}</li>
                 ))}
               </ul>
             </>
@@ -355,8 +377,8 @@ export function DraftStudio() {
           <details>
             <summary>Evidence ({draft.current.evidence.length})</summary>
             <ul>
-              {draft.current.evidence.map((item) => (
-                <li key={item.claim}>
+              {draft.current.evidence.map((item, index) => (
+                <li key={`${index}-${item.claim}`}>
                   {item.claim} · <SourceLink source={item.source} />
                 </li>
               ))}
@@ -410,6 +432,23 @@ export function DraftStudio() {
                   >
                     {viewing === version.version_no ? "Hide" : "View"} version {version.version_no}
                   </button>
+                  {version.version_no !== draft.current.version_no ? (
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      disabled={busy}
+                      aria-label={`Use version ${version.version_no}`}
+                      onClick={() => {
+                        setSubject(version.subject);
+                        setBody(version.body);
+                        setNotice(
+                          `Version ${version.version_no} is in the editor. Save it to make it the current version.`,
+                        );
+                      }}
+                    >
+                      Use this version
+                    </button>
+                  ) : null}
                   {viewing === version.version_no ? (
                     <div className="draft-version">
                       <p>

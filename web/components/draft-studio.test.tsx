@@ -267,4 +267,62 @@ describe("DraftStudio", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     await waitFor(() => expect(fetchMock.mock.calls.length).toBe(count));
   });
+
+  it("asks before Regenerate and does nothing when the student cancels", async () => {
+    const approved = draft({ approval: { version_no: 1, content_sha256: "x", approved_at: "2026-11-28T11:00:00Z" } });
+    fetchMock.mockImplementation(router(ready({ current: approved })));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const user = userEvent.setup();
+    render(<DraftStudio />);
+    await openJane(user);
+    const posts = () => calls().filter((call) => call.method === "POST" && call.url.endsWith("/api/drafts")).length;
+    const before = posts();
+
+    await user.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("clears your approval"));
+    expect(posts()).toBe(before);
+
+    await user.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(await screen.findByText("Regenerated from verified facts as a new version.")).toBeVisible();
+    expect(posts()).toBe(before + 1);
+  });
+
+  it("guards against leaving with unsaved changes", async () => {
+    fetchMock.mockImplementation(router(ready()));
+    const user = userEvent.setup();
+    render(<DraftStudio />);
+    await openJane(user);
+
+    const clean = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+
+    await user.type(screen.getByLabelText("Subject"), " edited");
+    const dirty = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
+  });
+
+  it("loads an older version into the editor to save it as current", async () => {
+    const withHistory = draft({
+      current: version(2),
+      history: [version(2), version(1, { subject: "Old subject", body: "First wording." })],
+    });
+    fetchMock.mockImplementation(router(ready({ current: withHistory })));
+    const user = userEvent.setup();
+    render(<DraftStudio />);
+    await openJane(user);
+
+    await user.click(screen.getByText("Version history (2)"));
+    expect(screen.queryByRole("button", { name: "Use version 2" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Use version 1" }));
+
+    expect(screen.getByLabelText("Message")).toHaveValue("First wording.");
+    expect(screen.getByText(/Save it to make it the current version/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText("Saved as a new version.")).toBeVisible();
+    const put = calls().find((call) => call.method === "PUT");
+    expect(put?.body).toEqual({ subject: "Old subject", body: "First wording." });
+  });
 });
+
