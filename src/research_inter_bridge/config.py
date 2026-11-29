@@ -115,6 +115,12 @@ class Settings:
     gmail_enabled: bool = False
     token_key: str | None = field(default=None, repr=False)
     token_old_keys: tuple[str, ...] = field(default=(), repr=False)
+    google_client_id: str | None = None
+    google_client_secret: str | None = field(default=None, repr=False)
+    #: Exact callback URLs registered with Google; nothing else is accepted.
+    google_redirect_uris: tuple[str, ...] = ()
+    #: Where the browser lands after the callback (the web settings page).
+    gmail_return_url: str = "http://localhost:3000/accounts"
 
     def __post_init__(self) -> None:
         if self.log_level not in LOG_LEVELS:
@@ -152,6 +158,20 @@ class Settings:
         if self.gmail_enabled:
             # Refuse to start rather than store a token we could not protect.
             _validate_token_keys(self.token_key, self.token_old_keys)
+            if not self.google_client_id or not self.google_client_secret:
+                raise ConfigError(
+                    f"{_setting_name('gmail_enabled')} is true but "
+                    f"{_setting_name('google_client_id')} or "
+                    f"{_setting_name('google_client_secret')} is not set."
+                )
+            if not self.google_redirect_uris:
+                raise ConfigError(
+                    f"{_setting_name('google_redirect_uris')} must list the exact callback "
+                    "URL(s) registered with Google."
+                )
+            for uri in self.google_redirect_uris:
+                _validate_url("google_redirect_uris", uri)
+            _validate_url("gmail_return_url", self.gmail_return_url)
         for name in ("llm_daily_tokens_per_user", "llm_daily_tokens_total"):
             if getattr(self, name) < 0:
                 raise ConfigError(f"{_setting_name(name)} must be zero or more.")
@@ -201,6 +221,12 @@ class Settings:
             gmail_enabled=_read_bool(source, "GMAIL_ENABLED", False),
             token_key=_read_raw(source, "TOKEN_KEY"),
             token_old_keys=_read_list(source, "TOKEN_OLD_KEYS"),
+            google_client_id=_read_raw(source, "GOOGLE_CLIENT_ID"),
+            google_client_secret=_read_raw(source, "GOOGLE_CLIENT_SECRET"),
+            google_redirect_uris=_read_list(source, "GOOGLE_REDIRECT_URIS"),
+            gmail_return_url=_read_text(
+                source, "GMAIL_RETURN_URL", "http://localhost:3000/accounts"
+            ),
         )
 
 
@@ -253,6 +279,17 @@ def _read_list(env: Mapping[str, str], key: str) -> tuple[str, ...]:
         if stripped:
             seen.setdefault(stripped, None)
     return tuple(seen)
+
+
+def _validate_url(name: str, value: str) -> None:
+    """An absolute http(s) URL with a host, no wildcard and no fragment."""
+
+    parts = urlsplit(value)
+    if "*" in value or parts.scheme not in {"http", "https"} or not parts.netloc or parts.fragment:
+        raise ConfigError(
+            f"{_setting_name(name)} entries must be exact URLs like "
+            f"https://app.example.edu/path (got {value!r})."
+        )
 
 
 def _validate_origin(origin: str) -> None:

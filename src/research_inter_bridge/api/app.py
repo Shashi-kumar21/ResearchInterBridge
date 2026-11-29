@@ -26,6 +26,7 @@ from ..errors import (
     DiscoveryError,
     DocumentError,
     DraftError,
+    EmailAccountError,
     ProfileError,
     RateLimitError,
     ShortlistError,
@@ -40,6 +41,7 @@ from .routes import (
     DISCOVERY_STATUS_CODES,
     DOCUMENT_STATUS_CODES,
     DRAFT_STATUS_CODES,
+    EMAIL_ACCOUNT_STATUS_CODES,
     PROFILE_STATUS_CODES,
     SHORTLIST_STATUS_CODES,
     router,
@@ -214,6 +216,12 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def _draft_error(request: Request, exc: DraftError) -> JSONResponse:
         # Messages name the lint codes or the field to fix, never draft text.
         status_code = DRAFT_STATUS_CODES.get(exc.code, status.HTTP_400_BAD_REQUEST)
+        return error_response(status_code, exc.code, str(exc))
+
+    @app.exception_handler(EmailAccountError)
+    async def _email_account_error(request: Request, exc: EmailAccountError) -> JSONResponse:
+        # Messages name what to do; they never contain a token or an OAuth code.
+        status_code = EMAIL_ACCOUNT_STATUS_CODES.get(exc.code, status.HTTP_400_BAD_REQUEST)
         return error_response(status_code, exc.code, str(exc))
 
     @app.exception_handler(ShortlistError)

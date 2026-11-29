@@ -683,3 +683,29 @@ class DraftSummaryOut(BaseModel):
 
 class DraftListOut(BaseModel):
     drafts: list[DraftSummaryOut]
+
+
+# --------------------------------------------------------------------------- #
+# connected email accounts (Phase 9, ADR-027)
+# --------------------------------------------------------------------------- #
+
+
+class EmailAccountOut(BaseModel):
+    """A connected account. No token is ever part of a response."""
+
+    id: int
+    provider: Literal["gmail"]
+    email: str
+    display_name: str | None
+    scopes: list[str]
+    connected_at: str
+
+
+class EmailAccountListOut(BaseModel):
+    accounts: list[EmailAccountOut]
+    #: False when this server has Gmail turned off.
+    enabled: bool
+
+
+class OAuthStartOut(BaseModel):
+    authorization_url: str

@@ -27,6 +27,8 @@ from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from . import db
 from .config import Settings
 from .errors import EmailAccountError
+
+__all__ = ["EmailAccountError"]
 from .logging import get_logger
 
 logger = get_logger(__name__)
@@ -212,10 +214,10 @@ def revoke_all(
 def rotate_tokens(connection: sqlite3.Connection, vault: TokenVault) -> int:
     """Re-encrypt every stored token under the current key (run after a key change)."""
 
-    rows = connection.execute(
-        "SELECT id, refresh_token_enc FROM connected_email_accounts"
-    ).fetchall()
     with db.transaction(connection):
+        rows = connection.execute(
+            "SELECT id, refresh_token_enc FROM connected_email_accounts"
+        ).fetchall()
         for row in rows:
             connection.execute(
                 "UPDATE connected_email_accounts SET refresh_token_enc = ? WHERE id = ?",

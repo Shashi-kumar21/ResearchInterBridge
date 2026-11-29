@@ -17,6 +17,11 @@ from research_inter_bridge.errors import ConfigError, EmailAccountError
 
 KEY = Fernet.generate_key().decode()
 OLD_KEY = Fernet.generate_key().decode()
+GOOGLE = {
+    "RIB_GOOGLE_CLIENT_ID": "client-id.apps.googleusercontent.com",
+    "RIB_GOOGLE_CLIENT_SECRET": "client-secret",
+    "RIB_GOOGLE_REDIRECT_URIS": "http://localhost:8000/api/email-accounts/google/callback",
+}
 REFRESH = "1//refresh-token-very-secret"
 
 
@@ -60,26 +65,33 @@ def connect(
 def test_gmail_is_off_by_default_and_needs_a_valid_key_when_on() -> None:
     assert load_settings({}).gmail_enabled is False
     with pytest.raises(ConfigError, match="RIB_TOKEN_KEY is\\s+not set"):
-        load_settings({"RIB_GMAIL_ENABLED": "true"})
+        load_settings({**GOOGLE, "RIB_GMAIL_ENABLED": "true"})
     with pytest.raises(ConfigError, match="RIB_TOKEN_KEY is not a valid key"):
-        load_settings({"RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": "not-a-key"})
+        load_settings({**GOOGLE, "RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": "not-a-key"})
     with pytest.raises(ConfigError, match="RIB_TOKEN_OLD_KEYS is not a valid key"):
         load_settings(
-            {"RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": KEY, "RIB_TOKEN_OLD_KEYS": "bad"}
+            {
+                **GOOGLE,
+                "RIB_GMAIL_ENABLED": "true",
+                "RIB_TOKEN_KEY": KEY,
+                "RIB_TOKEN_OLD_KEYS": "bad",
+            }
         )
-    assert load_settings({"RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": KEY}).gmail_enabled
+    assert load_settings(
+        {**GOOGLE, "RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": KEY}
+    ).gmail_enabled
 
 
 def test_keys_never_appear_in_repr_or_error_messages() -> None:
     settings = load_settings(
-        {"RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": KEY, "RIB_TOKEN_OLD_KEYS": OLD_KEY}
+        {**GOOGLE, "RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": KEY, "RIB_TOKEN_OLD_KEYS": OLD_KEY}
     )
     vault = email_accounts.vault_from_settings(settings)
 
     assert KEY not in repr(settings) and OLD_KEY not in repr(settings)
     assert KEY not in repr(vault)
     with pytest.raises(ConfigError) as excinfo:
-        load_settings({"RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": "x" + KEY[1:-2]})
+        load_settings({**GOOGLE, "RIB_GMAIL_ENABLED": "true", "RIB_TOKEN_KEY": "x" + KEY[1:-2]})
     assert KEY[1:-2] not in str(excinfo.value)
 
 
