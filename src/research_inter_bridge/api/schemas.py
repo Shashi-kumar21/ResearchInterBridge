@@ -689,9 +689,9 @@ class DraftSummaryOut(BaseModel):
     flag_count: int
     approved: bool
     #: The latest send's status, or None if never sent (Phase 10).
-    send_status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown"] | None = (
-        None
-    )
+    send_status: (
+        Literal["queued", "sending", "sent", "failed", "cancelled", "unknown", "paused"] | None
+    ) = None
     updated_at: str
 
 
@@ -715,6 +715,13 @@ class EmailAccountOut(BaseModel):
     connected_at: str
     #: Google refused the stored token: reconnect before sending from it.
     needs_reauth: bool
+    #: Warm-up (ADR-029): day 1-7 while ramping, None once done.
+    warmup_day: int | None = None
+    #: Emails this account may send in 24 hours right now (min of plan and warm-up).
+    daily_ceiling: int = 0
+    sent_last_24h: int = 0
+    #: Sends paused because of this account (reconnect, then resume all).
+    paused_sends: int = 0
 
 
 class EmailAccountListOut(BaseModel):
@@ -733,9 +740,34 @@ class OAuthStartOut(BaseModel):
 
 
 class SendRequest(_StrictModel):
-    """``confirm_resend`` is needed only after an attempt whose outcome is unknown."""
+    """``confirm_resend`` is needed only after an attempt whose outcome is unknown.
+
+    ``when``: ``now`` (after the 60-second undo window) or ``recommended`` (the
+    recipient's next recommended slot, computed on the server; cancellable for
+    the whole wait).
+    """
 
     confirm_resend: bool = False
+    when: Literal["now", "recommended"] = "now"
+
+
+class TimezoneRequest(_StrictModel):
+    zone: str = Field(min_length=1, max_length=64)
+
+
+class SendTimingOut(BaseModel):
+    """Advice only: the student may always send now."""
+
+    zone: str | None
+    zone_source: Literal["confirmed", "country"] | None
+    country_code: str | None
+    #: Zones to choose from when the country has several (empty otherwise).
+    zone_options: list[str]
+    suggested_zone: str | None = None
+    recipient_now: str | None
+    advice_now: list[str]
+    recommended_at: str | None
+    recommended_reasons: list[str]
 
 
 class SendOut(BaseModel):
@@ -744,19 +776,118 @@ class SendOut(BaseModel):
     id: int
     draft_id: int
     version_no: int
-    status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown"]
+    status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown", "paused"]
     send_after: str
     attempts: int
     error_code: str | None
+    #: Why a due send is waiting: spacing, account_ceiling or university_cap.
+    hold_reason: str | None
     created_at: str
     updated_at: str
 
 
 class SendAllowanceOut(BaseModel):
-    hour_left: int
+    plan: Literal["free", "established"]
+    daily_cap: int
     day_left: int
 
 
 class SendListOut(BaseModel):
     sends: list[SendOut]
     allowance: SendAllowanceOut
+
+
+class SuppressionRequest(_StrictModel):
+    """A manual opt-out: never email this address from this account again."""
+
+    address: str = Field(min_length=3, max_length=254)
+
+
+class SuppressionOut(BaseModel):
+    address: str
+    reason: Literal["opt_out", "rejection", "not_interested"]
+    created_at: str
+
+
+class SuppressionRemoveRequest(_StrictModel):
+    address: str = Field(min_length=3, max_length=254)
+
+
+class ResumeAllOut(BaseModel):
+    resumed: int
+
+
+class SuppressionListOut(BaseModel):
+    """Your own list. Global entries (bounces, stop requests) are enforced, not listed."""
+
+    entries: list[SuppressionOut]
+
+
+# --------------------------------------------------------------------------- #
+# batch review and approval (task.md §3.9, ADR-030)
+# --------------------------------------------------------------------------- #
+
+
+class BatchGenerateRequest(_StrictModel):
+    faculty_ids: list[int] = Field(min_length=1, max_length=25)
+
+
+class BatchApproveItem(_StrictModel):
+    draft_id: int = Field(ge=1)
+    #: The exact version the student reviewed; a newer one is never approved.
+    version_no: int = Field(ge=1)
+
+
+class BatchApproveRequest(_StrictModel):
+    items: list[BatchApproveItem] = Field(min_length=1, max_length=25)
+
+
+class BatchSendRequest(_StrictModel):
+    draft_ids: list[int] = Field(min_length=1, max_length=25)
+    when: Literal["now", "recommended"] = "recommended"
+
+
+class BatchItemOut(BaseModel):
+    """One item's final state, so nothing about the batch is left to guess."""
+
+    id: int
+    ok: bool
+    code: str | None
+    message: str | None
+    draft_id: int | None
+    send_id: int | None
+    send_after: str | None
+
+
+class BatchResultOut(BaseModel):
+    items: list[BatchItemOut]
+
+
+class BatchPreviewOut(BaseModel):
+    items: list[BatchItemOut]
+    #: e.g. {"scheduled": 18, "send_limit_day": 2, "university_cap": 3}
+    summary: dict[str, int]
+
+
+class ReviewItemOut(BaseModel):
+    draft_id: int
+    version_no: int
+    target_id: int
+    professor: str
+    university: str | None
+    recipient: str | None
+    subject: str
+    body: str
+    sender_email: str | None
+    cv_label: str | None
+    evidence: list[DraftEvidenceOut]
+    flags: list[str]
+    lint: list[LintFindingOut]
+    approved: bool
+    zone: str | None
+    recommended_at: str | None
+    recommended_reasons: list[str]
+
+
+class ReviewOut(BaseModel):
+    items: list[ReviewItemOut]

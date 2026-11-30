@@ -268,17 +268,21 @@ Gmail is the only supported provider in the initial release.
 
 Enforce policies in deterministic backend code, not only in prompts.
 
-Recipient-local send window: - Monday--Friday. - 09:00 inclusive to
-17:00 exclusive. - Use verified recipient IANA timezone. - Handle
-daylight saving correctly. - If timezone is not verified, do not
-schedule automatically. - Display recipient timezone and planned local
-send time.
+Recipient-local send window (advisory, ADR-029, Owner 2026-11-30): -
+Recommend Monday--Friday, 09:00 inclusive to 17:00 exclusive. - Use the
+verified recipient IANA timezone (country default for single-timezone
+countries; student-confirmed per university otherwise). - Handle
+daylight saving correctly. - If the timezone is not verified, do not
+schedule automatically; the student may still send now. - Display
+recipient timezone, the recommended local send time and the reason. -
+The student may choose to send outside the window.
 
-Blackouts: - No sending during December. - Support configurable
-institution/country-specific summer closures, public holidays and
-institutional holidays. - Do not assume all countries/universities have
-the same summer break. - If a relevant closure is unknown, request
-configuration rather than inventing dates.
+Blackouts (advisory, ADR-029): - Recommend not sending during December. -
+Support configurable institution/country-specific summer closures,
+public holidays and institutional holidays, shown as recommendations. -
+Do not assume all countries/universities have the same summer break. -
+If a relevant closure is unknown, request configuration rather than
+inventing dates. - The student may choose to send anyway.
 
 University cap: - Maximum five initial outreach emails per university
 per local calendar day. - Count across all connected accounts, aliases,
@@ -578,9 +582,11 @@ reply classification for positive, meeting, document request, neutral,
 rejection, OOO, bounce and stop. 18. Positive-reply response drafts and
 requested-attachment selection require fresh approval. 19. Follow-up
 after three recipient-local working days;
-replies/bounces/rejections/stops suppress it. 20. Monday--Friday, 09:00
-inclusive--17:00 exclusive, IANA timezone and DST boundaries. 21.
-December and configured summer/holiday blackouts. 22. Atomic
+replies/bounces/rejections/stops suppress it. 20. Recommended
+Monday--Friday, 09:00 inclusive--17:00 exclusive slot, IANA timezone and
+DST boundaries (advisory, ADR-029). 21. December and configured
+summer/holiday blackouts shown as recommendations (advisory, ADR-029).
+22. Atomic
 five-initial-emails-per-university-per-local-day cap across accounts and
 concurrent workers. 23. Idempotent retries and restart recovery. 24. MCP
 authentication, schema validation and rejection of policy bypass
@@ -786,11 +792,15 @@ placement cannot be guaranteed.
 ### 14.3 Sending behaviour (reputation guardrails)
 
 -   Existing rules stay (§3.11): five initial emails per university per
-    local day, weekday 09:00–17:00 recipient-local window, December and
-    configured blackouts, one follow-up by default.
--   Per-connected-account ceiling: default 20 initial emails per day,
-    configurable, never above a documented hard limit, enforced atomically
-    across workers.
+    local day (enforced), one follow-up by default; the weekday
+    09:00–17:00 recipient-local window, December and configured blackouts
+    are recommendations the student may override (ADR-029).
+-   Free sending plans (ADR-029): per-student daily cap of 20 (Free) or
+    50 (Established, earned or Owner-granted), configurable, never above
+    the documented hard limit of 50, enforced atomically across workers.
+    Every plan is free.
+-   Per-connected-account ceiling: the student's plan cap, limited by the
+    warm-up step, enforced atomically across workers.
 -   Minimum spacing between sends from one account: default 90 seconds,
     with randomized jitter and a deterministic seed in tests.
 -   Warm-up: a newly connected account starts at a low daily ceiling
@@ -832,9 +842,11 @@ placement cannot be guaranteed.
     and creates individual approval records.
 -   Every reply, follow-up and revised draft requires the appropriate
     fresh student approval.
--   Enforce the five initial emails per university per local day,
-    weekday 09:00--17:00 recipient-local window, December blackout,
-    configured closures and three-working-day follow-up.
+-   Enforce the five initial emails per university per local day and
+    the three-working-day follow-up. Recommend the weekday 09:00--17:00
+    recipient-local window and avoiding December and configured closures;
+    the student may override these recommendations (ADR-029, Owner
+    decision 2026-11-30).
 -   Backend code---not the LLM---enforces authentication, authorization,
     approvals, scheduling, caps and idempotency.
 -   No real professor emails in automated tests.

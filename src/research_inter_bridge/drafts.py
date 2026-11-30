@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
-from . import cv, db, discovery, email_accounts, lint, profiles
+from . import cv, db, discovery, email_accounts, lint, profiles, suppression
 from . import faculty as faculty_service
 from .cv_suggestions import _line_match
 from .errors import CvVersionNotFoundError, DraftError
@@ -319,6 +319,61 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
     return tuple(result)
 
 
+@dataclass(frozen=True, slots=True)
+class CurrentDraft:
+    """A draft's current version and approval, without its history."""
+
+    id: int
+    target_id: int
+    current: DraftVersion
+    approval: Approval | None
+
+
+def current_drafts(
+    connection: sqlite3.Connection, *, user_id: int, draft_ids: Sequence[int]
+) -> dict[int, CurrentDraft]:
+    """Current versions and valid approvals for many drafts in one query (QA point 1).
+
+    Drafts that are not the student's are simply absent from the result.
+    """
+
+    ids = sorted(set(draft_ids))
+    if not ids:
+        return {}
+    placeholders = ", ".join("?" for _ in ids)
+    rows = connection.execute(
+        f"SELECT d.target_id, v.*, a.draft_version_id AS approved_version, "  # noqa: S608
+        f"a.content_sha256 AS approved_hash, a.approved_at AS approved_at "
+        f"FROM email_drafts AS d "
+        f"JOIN draft_versions AS v ON v.draft_id = d.id AND v.version_no = "
+        f"(SELECT MAX(version_no) FROM draft_versions WHERE draft_id = d.id) "
+        f"LEFT JOIN email_approvals AS a ON a.draft_id = d.id "
+        f"WHERE d.user_id = ? AND d.id IN ({placeholders})",
+        (user_id, *ids),
+    ).fetchall()
+    result: dict[int, CurrentDraft] = {}
+    for row in rows:
+        version = _row_to_version(row)
+        approval = None
+        if (
+            row["approved_version"] is not None
+            and int(row["approved_version"]) == version.id
+            and row["approved_hash"] == live_content_hash(version)
+        ):
+            approval = Approval(
+                version_no=version.version_no,
+                content_sha256=str(row["approved_hash"]),
+                approved_at=str(row["approved_at"]),
+            )
+        result[int(row["draft_id"])] = CurrentDraft(
+            id=int(row["draft_id"]),
+            target_id=int(row["target_id"]),
+            current=version,
+            approval=approval,
+        )
+    return result
+
+
 def list_drafts(connection: sqlite3.Connection, *, user_id: int) -> tuple[Draft, ...]:
     return tuple(
         get_draft(connection, user_id=user_id, draft_id=int(row["id"]))
@@ -329,20 +384,30 @@ def list_drafts(connection: sqlite3.Connection, *, user_id: int) -> tuple[Draft,
     )
 
 
-def duplicates(connection: sqlite3.Connection, *, user_id: int, draft_id: int) -> tuple[int, ...]:
+def duplicates(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    draft_id: int,
+    body_norm_sha256: str | None = None,
+) -> tuple[int, ...]:
     """Other drafts of this student whose current body is the same (normalised).
 
     One indexed lookup on ``(user_id, body_norm_sha256)``; the 8b lint blocks
-    approval when this is not empty (§14.2).
+    approval when this is not empty (§14.2). Pass the hash when the version is
+    already loaded, to skip reading the draft again.
     """
 
-    draft = get_draft(connection, user_id=user_id, draft_id=draft_id)
+    if body_norm_sha256 is None:
+        body_norm_sha256 = get_draft(
+            connection, user_id=user_id, draft_id=draft_id
+        ).current.body_norm_sha256
     rows = connection.execute(
         "SELECT DISTINCT v.draft_id FROM draft_versions AS v "
         "WHERE v.user_id = ? AND v.body_norm_sha256 = ? AND v.draft_id <> ? "
         "AND v.version_no = "
         "(SELECT MAX(version_no) FROM draft_versions WHERE draft_id = v.draft_id)",
-        (user_id, draft.current.body_norm_sha256, draft_id),
+        (user_id, body_norm_sha256, draft_id),
     ).fetchall()
     return tuple(int(row[0]) for row in rows)
 
@@ -743,7 +808,25 @@ def lint_draft(
     """
 
     draft = get_draft(connection, user_id=user_id, draft_id=draft_id)
-    version = draft.current
+    return lint_version(
+        connection,
+        user_id=user_id,
+        draft_id=draft_id,
+        version=draft.current,
+        require_sender=require_sender,
+    )
+
+
+def lint_version(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    draft_id: int,
+    version: DraftVersion,
+    require_sender: bool = False,
+) -> tuple[lint.Finding, ...]:
+    """Lint one already-loaded version (the batch review avoids loading history)."""
+
     sender = None
     if version.sender_account_id is not None:
         try:
@@ -758,13 +841,22 @@ def lint_draft(
             body=version.body,
             recipient=version.recipient,
             attachment_kinds=("cv",) if version.cv_version_id is not None else (),
-            duplicate_draft_ids=duplicates(connection, user_id=user_id, draft_id=draft_id),
+            duplicate_draft_ids=duplicates(
+                connection,
+                user_id=user_id,
+                draft_id=draft_id,
+                body_norm_sha256=version.body_norm_sha256,
+            ),
             references=references(version),
             # Google's profile name; None (no name on the Google account) is not
             # checked here: Phase 10 falls back to the student's own name.
             sender_name=None if sender is None else sender.display_name,
             sender_address=None if sender is None else sender.email,
             require_sender=require_sender,
+            recipient_suppressed=suppression.reason_for(
+                connection, user_id=user_id, address=version.recipient
+            )
+            is not None,
         )
     )
 
@@ -819,6 +911,7 @@ def approve(
     version_no: int,
     now: datetime | None = None,
     require_sender: bool = False,
+    batch_id: str | None = None,
 ) -> Draft:
     """Approve the exact version the student reviewed, after every check passes.
 
@@ -872,7 +965,11 @@ def approve(
             outcome="success",
             target_type="email_draft",
             target_id=str(draft_id),
-            metadata={"version_no": current.version_no, "content_sha256": digest},
+            metadata={
+                "version_no": current.version_no,
+                "content_sha256": digest,
+                **({"batch_id": batch_id} if batch_id else {}),
+            },
         )
     return get_draft(connection, user_id=user_id, draft_id=draft_id)
 

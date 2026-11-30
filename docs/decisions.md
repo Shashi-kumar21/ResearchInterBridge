@@ -1079,3 +1079,121 @@ deletion; account choice on drafts; the settings screen.
 
   10d also adds the send and undo routes.
 * 10e: the web screens.
+
+## ADR-029 — Free sending plans, advisory send timing, country-default timezones
+
+**Status:** accepted 2026-11-30 · **Decided by:** Owner (options and recommendation by Dev; build-in points from QA) · **Spec:** `task.md` §3.11, §14.3, §15 (amended)
+
+**Options and decisions (Owner, 2026-11-30):**
+
+1. Order: (a) finish the Phase 10 sending rules (§3.11, §14.3), then batch
+   approval (§3.9), then Phase 11; (b) batch approval first; (c) Phase 11
+   first. **Chosen: (a).**
+2. Daily caps. The Owner asked for plans: "free up to 20 per day and next
+   up to 50 per day, later we can change it". §15 requires free access, so:
+   * (a) free tiers, with the higher one earned;
+   * (b) a paid plan;
+   * (c) Owner-assigned only.
+
+   **Chosen: (a).**
+   * **Free:** 20 per day.
+   * **Established:** 50 per day.
+   * Both are configurable, with a hard limit of 50.
+
+   This replaces ADR-028's 10 per day and 3 per hour. Established is granted
+   by the Owner (`plan-grant` CLI). Automatic promotion is built but stays
+   off (`RIB_PLAN_AUTO_PROMOTION`) until Phase 11 can detect bounces,
+   complaints and stop requests (QA point 1). Until then, "no problems"
+   would be true for everyone.
+3. Timezone:
+   * (a) the country default for single-timezone countries, with the
+     student confirming it once per university otherwise;
+   * (b) the student always confirms;
+   * (c) only from source pages.
+
+   **Chosen: (a).**
+4. Send timing:
+   * (a) the window and December enforced, holidays as advice;
+   * (b) everything as advice;
+   * (c) everything enforced.
+
+   **Chosen: (b).** The recipient-local Mon–Fri 09:00–17:00 window, December
+   and holidays are recommendations. The app proposes the next good slot,
+   and the student may send now. This amends §15. The 5-per-university daily
+   cap stays enforced.
+
+**Rules (10f, `plans.py`, migration 23):**
+
+* `user_plans` holds one row per student (no row means `free`), and cascades
+  on account deletion. The plan appears in the account export.
+* `plans.limits_for()` returns the student's daily cap and the global cap
+  (`RIB_SEND_GLOBAL_DAILY`, default 500). `sends.queue()` checks both in the
+  same `BEGIN IMMEDIATE` as the insert.
+* Start-up validates the plan caps: between 1 and 50, and Free no higher than
+  Established.
+
+**Next (10g to 10j):**
+
+* 10g:
+  * per-account warm-up (the minimum of the plan cap and the warm-up step);
+  * 90 s spacing with jitter seeded by (account, date);
+  * the enforced 5-per-university cap, counted on the send day, with a
+    non-spinning re-queue and a clear "held until" time;
+  * a `paused` status (table rebuild, kept in the live index).
+* 10h: timezones (tzdata) and recommended slots (`holidays`, loaded per
+  country), with "Send at recommended time" and cancel.
+* 10i: the suppression list.
+* 10j: the web screens.
+
+
+## ADR-030 — Batch review and approval; stop scope; warm-up ceiling
+
+**Status:** accepted 2026-12-01 · **Decided by:** Owner (options and recommendation by Dev; build-in points from QA) · **Spec:** `task.md` §3.9, §14.3
+
+**Options and decisions (Owner, 2026-12-01):**
+
+1. Next work:
+   * (a) batch approval (§3.9), then Phase 11;
+   * (b) Phase 11 first (QA's suggestion).
+
+   **Chosen: (a).**
+2. A professor's explicit "stop / don't contact me":
+   * (a) global for every student, recommended by QA and Dev;
+   * (b) only the student who received it.
+
+   **Chosen: (b), by the Owner.** For traceability: QA recommended global,
+   as the ethical default that protects every student's reputation. Phase 11
+   adds a per-student `stop` reason. The global list keeps `hard_bounce` and
+   `complaint` (and an operator-added `stop`, using the CLI).
+3. Per-account ceiling after warm-up:
+   * (a) the student's plan limit;
+   * (b) at most 20 per account.
+
+   **Chosen: (a).** This is already built in 10g.
+4. After a batch approval:
+   * (a) one click schedules each draft at its professor's recommended time;
+   * (b) send all now;
+   * (c) approve only.
+
+   **Chosen: (a).**
+
+**Rules (`batch.py`, `/api/batch/*`):**
+
+* At most 25 items per call. `BATCH_RULE` allows 10 batch calls per 10
+  minutes per account, on top of the per-send caps.
+* Results are per item and never all-or-nothing. Each item ends in a stated
+  state (approved, queued, or refused with a code).
+* **Review:** one batched query for current versions and approvals, one
+  faculty batch, one account list and one CV list, with no history loads.
+* **Approve:** each `(draft_id, version_no)` goes through `drafts.approve`,
+  giving one approval per draft bound to its exact version, recipient, sender
+  and attachment.
+  * It refuses another student's draft (`draft_missing`), a draft that
+    changed (`draft_changed`), or one with lint blocks.
+  * A repeated call is idempotent.
+  * `batch_id` appears in audit metadata only.
+  * It never approves anything that wasn't listed.
+* **Dry run** (`/api/batch/send/preview`): planned times plus the plan-limit
+  and 5-per-university effects, before anything is written.
+* **Send:** `sends.queue` for each draft (idempotent per approval), at the
+  recommended slot or now.
