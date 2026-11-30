@@ -801,6 +801,64 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=21,
+        name="email_sends",
+        statements=(
+            # ADR-028. One Gmail account belongs to one student. If duplicates
+            # exist (only possible from the Phase 9 Testing period), stop with a
+            # named constraint instead of silently picking one: the operator
+            # disconnects the extra rows (which revokes them) and re-runs.
+            "CREATE TEMP TABLE migration_21_guard (duplicates INTEGER NOT NULL "
+            "CONSTRAINT duplicate_google_accounts_disconnect_extra_rows_first "
+            "CHECK (duplicates = 0))",
+            "INSERT INTO migration_21_guard (duplicates) SELECT COUNT(*) FROM ("
+            "SELECT google_sub FROM connected_email_accounts GROUP BY google_sub "
+            "HAVING COUNT(*) > 1)",
+            "DROP TABLE migration_21_guard",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_email_accounts_google_sub "
+            "ON connected_email_accounts (google_sub)",
+            # Set when Google refuses the refresh token; sends from the account
+            # are refused until the student reconnects (which clears it).
+            "ALTER TABLE connected_email_accounts ADD COLUMN needs_reauth INTEGER NOT NULL "
+            "DEFAULT 0 CHECK (needs_reauth IN (0, 1))",
+            # One row per send attempt of an approved version. Ids, hashes and
+            # the Gmail message id only: the text stays in draft_versions.
+            """
+            CREATE TABLE IF NOT EXISTS email_sends (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                draft_id INTEGER NOT NULL REFERENCES email_drafts (id) ON DELETE CASCADE,
+                version_no INTEGER NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                sender_account_id INTEGER
+                    REFERENCES connected_email_accounts (id) ON DELETE SET NULL,
+                message_id TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL CHECK (status IN
+                    ('queued', 'sending', 'sent', 'failed', 'cancelled', 'unknown')),
+                send_after TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                gmail_message_id TEXT,
+                error_code TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            # At most one live send per approved content (QA point 1): a
+            # cancelled or failed send can be queued again, a queued, sending or
+            # sent one cannot.
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_email_sends_live ON email_sends "
+            "(draft_id, content_sha256) WHERE status IN ('queued', 'sending', 'sent')",
+            # Per-user caps and the history list.
+            "CREATE INDEX IF NOT EXISTS idx_email_sends_user_created "
+            "ON email_sends (user_id, created_at)",
+            # Global cap.
+            "CREATE INDEX IF NOT EXISTS idx_email_sends_created ON email_sends (created_at)",
+            # The worker's due-queue scan.
+            "CREATE INDEX IF NOT EXISTS idx_email_sends_due ON email_sends (send_after) "
+            "WHERE status = 'queued'",
+        ),
+    ),
 )
 
 

@@ -983,3 +983,99 @@ and a server-side PKCE S256 verifier; an exact redirect allow-list; a check
 that the email is verified; rate limits on the OAuth routes; revoke on account
 deletion; account choice on drafts; the settings screen.
 
+
+## ADR-028 — Sending: caps, 60-second undo, one Gmail per student, CV as PDF
+
+**Status:** accepted 2026-11-29 · **Decided by:** Owner (options and recommendation by Dev; build-in points from QA) · **Spec:** `task.md` §3.10, §14
+
+**Options and decisions (Owner, 2026-11-29):**
+
+1. Caps:
+   * (a) 10 per student per day and 3 per hour, plus 500 per day for the
+     whole server;
+   * (b) 25 per day and 5 per hour;
+   * (c) 5 per day and 2 per hour.
+
+   **Chosen: (a).** Cold outreach should be slow and personal. New Gmail
+   accounts stay well under spam thresholds, and the global cap protects the
+   Testing-mode app's reputation.
+2. Taking back a send:
+   * (a) a 60-second undo, then an in-process worker sends;
+   * (b) scheduled send with cancel;
+   * (c) immediate send.
+
+   **Chosen: (a).** It catches most mistakes with no durable scheduler and no
+   extra hosting.
+3. Shared Gmail accounts:
+   * (a) one student per Google account;
+   * (b) allow sharing.
+
+   **Chosen: (a).** Caps and the audit stay per person, and one student can
+   never send as another.
+4. Attachment:
+   * (a) the approved CV version rendered to one PDF on the server, with
+     PyMuPDF (already a dependency);
+   * (b) the original upload;
+   * (c) none.
+
+   **Chosen: (a).**
+
+**Rules (10a, `sends.py`, migration 21):**
+
+* **Queuing:**
+  * Only the current version can be queued, and only while its approval
+    matches the live content hash and its sending account is connected and
+    not flagged `needs_reauth`.
+  * The send waits 60 seconds (`send_after`) before the worker may claim it.
+* **One live send per approval:** a partial unique index on
+  `(draft_id, content_sha256) WHERE status IN ('queued','sending','sent')`.
+  * Queuing again returns the existing row.
+  * A cancelled or failed send can be queued again.
+  * An `unknown` send (the result was lost in a crash) is outside the index,
+    so it does not block a re-send. The UI must warn the student to check
+    their Gmail Sent folder first.
+* **Caps:**
+  * They count `queued`, `sending`, `sent` and `unknown` rows over rolling
+    windows.
+  * The count and the insert share one `BEGIN IMMEDIATE` transaction, so
+    parallel requests cannot pass a cap (tested with threads).
+  * A refusal carries `retry_after`, the seconds until the oldest counted send
+    leaves the window.
+* **Undo:** one atomic `UPDATE … WHERE id = ? AND user_id = ? AND status =
+  'queued'`. When no row changes, the result is `too_late` (409).
+* **Message-ID:** each row gets a random `Message-ID` before any Gmail call.
+  If the process stops after Gmail accepted the message, the row is recovered
+  as `unknown`, never `failed` and never resent blindly.
+* **One Gmail per student:** a unique index on
+  `connected_email_accounts.google_sub`.
+  * Connecting an account another student holds fails with
+    `email_account_taken`.
+  * That grant is not revoked, because revoking it would also cut off the
+    student who owns the account.
+  * Migration 21 stops with the named constraint
+    `duplicate_google_accounts_disconnect_extra_rows_first` if duplicates
+    already exist. Disconnect the extra rows (which revokes them), then
+    re-run.
+* **Reconnect flag:** `needs_reauth` is set when Google refuses the refresh
+  token. Reconnecting clears it. Until then, sends from that account are
+  refused.
+* **Records:** sends and audit events hold ids, hashes and message ids,
+  never the subject or body. The export lists draft id, version, status and
+  times.
+
+**Next (10b to 10e):**
+
+* 10b: a safe MIME builder and the CV PDF.
+* 10c: the Gmail client (in-memory access token, stable error codes, reauth
+  flag).
+* 10d: the worker, with a full re-check at claim time and before each retry:
+  * the approval against the live hash;
+  * the recipient is verified;
+  * the sender is owned and connected;
+  * the display name (Google name, else the profile name, else block);
+  * no lint blocks;
+  * an edit or withdraw during the undo window cancels the send, with
+    `draft_changed` or `approval_withdrawn`.
+
+  10d also adds the send and undo routes.
+* 10e: the web screens.

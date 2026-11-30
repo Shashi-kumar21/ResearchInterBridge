@@ -1,0 +1,327 @@
+"""The send queue: caps, idempotency and undo (Phase 10a, ADR-028).
+
+Rules enforced here:
+
+* **Approved content only.** A send is queued for the draft's current version
+  only while its approval still matches the live content hash. The worker
+  (10d) re-checks everything again at claim time and before every retry.
+* **One live send per approval.** A partial unique index allows only one
+  ``queued``, ``sending`` or ``sent`` row per ``(draft, content hash)``.
+  Queuing again returns the existing row, so a double click or a retry never
+  sends twice. A ``cancelled`` or ``failed`` send can be queued again.
+* **Caps.** :data:`USER_HOURLY_CAP` and :data:`USER_DAILY_CAP` per student and
+  :data:`GLOBAL_DAILY_CAP` for the server, over rolling windows. They count
+  ``queued``, ``sending``, ``sent`` and ``unknown`` rows (anything that may
+  reach a professor). The count and the insert share one ``BEGIN IMMEDIATE``
+  transaction, so parallel clicks cannot both pass a cap.
+* **Undo.** A send waits :data:`UNDO_SECONDS` before the worker may claim it.
+  Undo is one atomic ``UPDATE ... WHERE status = 'queued'``. If the worker got
+  there first, the result is ``too_late``.
+* **No text in records.** Rows and audit events hold ids, hashes and message
+  ids only. The text stays in the draft history.
+"""
+
+from __future__ import annotations
+
+import secrets
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from . import db, drafts, email_accounts
+from .errors import EmailAccountError, SendError
+
+UNDO_SECONDS = 60
+USER_HOURLY_CAP = 3
+USER_DAILY_CAP = 10
+GLOBAL_DAILY_CAP = 500
+HOUR = timedelta(hours=1)
+DAY = timedelta(days=1)
+
+#: Statuses that may reach (or may have reached) a professor; caps count these.
+COUNTED_STATUSES = ("queued", "sending", "sent", "unknown")
+#: Statuses covered by the one-live-send-per-approval index.
+LIVE_STATUSES = ("queued", "sending", "sent")
+
+
+@dataclass(frozen=True, slots=True)
+class Send:
+    id: int
+    draft_id: int
+    version_no: int
+    content_sha256: str
+    sender_account_id: int | None
+    status: str
+    send_after: str
+    attempts: int
+    gmail_message_id: str | None
+    error_code: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class Allowance:
+    """Sends left in each window, for the UI."""
+
+    hour_left: int
+    day_left: int
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def message_id_for(sender_email: str) -> str:
+    """A random, unique ``Message-ID``, stored before the Gmail call.
+
+    If the process dies after Gmail accepted the message but before the row was
+    updated, the id lets the student (and support) find it in Gmail's Sent
+    folder (QA point 5 on Phase 10).
+    """
+
+    domain = sender_email.rsplit("@", 1)[-1].strip().lower() or "localhost"
+    return f"<rib.{secrets.token_hex(16)}@{domain}>"
+
+
+def queue(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    draft_id: int,
+    now: datetime | None = None,
+) -> Send:
+    """Queue the approved current version; idempotent per approval."""
+
+    moment = now or datetime.now(UTC)
+    draft = drafts.get_draft(connection, user_id=user_id, draft_id=draft_id)
+    version = draft.current
+    if draft.approval is None:
+        raise SendError("approve this exact version before sending it.", code="send_not_approved")
+    if version.sender_account_id is None:
+        raise SendError(
+            "choose the Gmail account to send from, then approve again.",
+            code="send_sender_missing",
+        )
+    try:
+        sender = email_accounts.get_account(
+            connection, user_id=user_id, account_id=version.sender_account_id
+        )
+    except EmailAccountError as exc:
+        raise SendError(
+            "the sending account is no longer connected; choose another one.",
+            code="send_sender_missing",
+        ) from exc
+    if sender.needs_reauth:
+        raise SendError(
+            f"Google asked to reconnect {sender.email}; reconnect it on the accounts page.",
+            code="send_reauth_needed",
+        )
+    content = draft.approval.content_sha256
+
+    with db.transaction(connection):
+        existing = connection.execute(
+            "SELECT * FROM email_sends WHERE draft_id = ? AND content_sha256 = ? "
+            "AND status IN ('queued', 'sending', 'sent')",
+            (draft_id, content),
+        ).fetchone()
+        if existing is not None:
+            return _row_to_send(existing)
+        _check_caps(connection, user_id, moment)
+        stamp = _iso(moment)
+        cursor = connection.execute(
+            "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
+            "sender_account_id, message_id, status, send_after, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
+            (
+                user_id,
+                draft_id,
+                version.version_no,
+                content,
+                sender.id,
+                message_id_for(sender.email),
+                _iso(moment + timedelta(seconds=UNDO_SECONDS)),
+                stamp,
+                stamp,
+            ),
+        )
+        send_id = int(cursor.lastrowid or 0)
+        db.record_audit_event(
+            connection,
+            actor=f"user:{user_id}",
+            action="email.send_queued",
+            outcome="success",
+            target_type="email_send",
+            target_id=str(send_id),
+            metadata={
+                "draft_id": draft_id,
+                "version_no": version.version_no,
+                "content_sha256": content,
+                "sender_account_id": sender.id,
+            },
+        )
+        row = connection.execute("SELECT * FROM email_sends WHERE id = ?", (send_id,)).fetchone()
+    return _row_to_send(row)
+
+
+def cancel(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    send_id: int,
+    now: datetime | None = None,
+) -> Send:
+    """Undo a queued send. Fails with ``too_late`` once the worker has claimed it."""
+
+    stamp = _iso(now or datetime.now(UTC))
+    with db.transaction(connection):
+        cursor = connection.execute(
+            "UPDATE email_sends SET status = 'cancelled', error_code = 'undone', updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND status = 'queued'",
+            (stamp, send_id, user_id),
+        )
+        row = connection.execute(
+            "SELECT * FROM email_sends WHERE id = ? AND user_id = ?", (send_id, user_id)
+        ).fetchone()
+        if row is None:
+            raise SendError(f"send {send_id} was not found.", code="send_missing")
+        if cursor.rowcount == 0:
+            raise SendError(
+                "too late to undo: this email is already being sent or has finished.",
+                code="too_late",
+            )
+        db.record_audit_event(
+            connection,
+            actor=f"user:{user_id}",
+            action="email.send_cancelled",
+            outcome="success",
+            target_type="email_send",
+            target_id=str(send_id),
+            metadata={"draft_id": int(row["draft_id"])},
+        )
+    return _row_to_send(row)
+
+
+def get(connection: sqlite3.Connection, *, user_id: int, send_id: int) -> Send:
+    row = connection.execute(
+        "SELECT * FROM email_sends WHERE id = ? AND user_id = ?", (send_id, user_id)
+    ).fetchone()
+    if row is None:
+        raise SendError(f"send {send_id} was not found.", code="send_missing")
+    return _row_to_send(row)
+
+
+def for_draft(connection: sqlite3.Connection, *, user_id: int, draft_id: int) -> tuple[Send, ...]:
+    """A draft's sends, newest first."""
+
+    return tuple(
+        _row_to_send(row)
+        for row in connection.execute(
+            "SELECT * FROM email_sends WHERE user_id = ? AND draft_id = ? ORDER BY id DESC",
+            (user_id, draft_id),
+        )
+    )
+
+
+def allowance(
+    connection: sqlite3.Connection, *, user_id: int, now: datetime | None = None
+) -> Allowance:
+    moment = now or datetime.now(UTC)
+    return Allowance(
+        hour_left=max(0, USER_HOURLY_CAP - _count(connection, moment - HOUR, user_id)),
+        day_left=max(0, USER_DAILY_CAP - _count(connection, moment - DAY, user_id)),
+    )
+
+
+def export_payload(connection: sqlite3.Connection, user_id: int) -> list[dict[str, object]]:
+    """Ids, status and times only: no text, no message ids."""
+
+    return [
+        {
+            "draft_id": int(row["draft_id"]),
+            "version_no": int(row["version_no"]),
+            "status": str(row["status"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+        for row in connection.execute(
+            "SELECT draft_id, version_no, status, created_at, updated_at FROM email_sends "
+            "WHERE user_id = ? ORDER BY id",
+            (user_id,),
+        )
+    ]
+
+
+def _count(connection: sqlite3.Connection, since: datetime, user_id: int | None) -> int:
+    placeholders = ", ".join("?" for _ in COUNTED_STATUSES)
+    if user_id is None:
+        sql = (
+            f"SELECT COUNT(*) FROM email_sends WHERE created_at > ? "  # noqa: S608 - fixed placeholders
+            f"AND status IN ({placeholders})"
+        )
+        params: tuple[object, ...] = (_iso(since), *COUNTED_STATUSES)
+    else:
+        sql = (
+            f"SELECT COUNT(*) FROM email_sends WHERE user_id = ? AND created_at > ? "  # noqa: S608
+            f"AND status IN ({placeholders})"
+        )
+        params = (user_id, _iso(since), *COUNTED_STATUSES)
+    return int(connection.execute(sql, params).fetchone()[0])
+
+
+def _retry_after(
+    connection: sqlite3.Connection, moment: datetime, window: timedelta, user_id: int | None
+) -> int:
+    """Seconds until the oldest counted send leaves the window."""
+
+    placeholders = ", ".join("?" for _ in COUNTED_STATUSES)
+    where = "user_id = ? AND " if user_id is not None else ""
+    params: tuple[object, ...] = ((user_id,) if user_id is not None else ()) + (
+        _iso(moment - window),
+        *COUNTED_STATUSES,
+    )
+    oldest = connection.execute(
+        f"SELECT MIN(created_at) FROM email_sends WHERE {where}created_at > ? "  # noqa: S608
+        f"AND status IN ({placeholders})",
+        params,
+    ).fetchone()[0]
+    if oldest is None:
+        return 1
+    leaves = datetime.fromisoformat(str(oldest)) + window
+    return max(1, int((leaves - moment).total_seconds()) + 1)
+
+
+def _check_caps(connection: sqlite3.Connection, user_id: int, moment: datetime) -> None:
+    """Must run inside the queuing transaction (QA point 2 on Phase 10)."""
+
+    checks = (
+        (user_id, HOUR, USER_HOURLY_CAP, "send_limit_hour", "an hour"),
+        (user_id, DAY, USER_DAILY_CAP, "send_limit_day", "a day"),
+        (None, DAY, GLOBAL_DAILY_CAP, "send_limit_global", "a day across the service"),
+    )
+    for subject, window, cap, code, label in checks:
+        if _count(connection, moment - window, subject) >= cap:
+            raise SendError(
+                f"the limit of {cap} emails {label} is reached; try again later.",
+                code=code,
+                retry_after=_retry_after(connection, moment, window, subject),
+            )
+
+
+def _row_to_send(row: sqlite3.Row) -> Send:
+    return Send(
+        id=int(row["id"]),
+        draft_id=int(row["draft_id"]),
+        version_no=int(row["version_no"]),
+        content_sha256=str(row["content_sha256"]),
+        sender_account_id=None
+        if row["sender_account_id"] is None
+        else int(row["sender_account_id"]),
+        status=str(row["status"]),
+        send_after=str(row["send_after"]),
+        attempts=int(row["attempts"]),
+        gmail_message_id=None if row["gmail_message_id"] is None else str(row["gmail_message_id"]),
+        error_code=None if row["error_code"] is None else str(row["error_code"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+    )

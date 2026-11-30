@@ -1023,6 +1023,8 @@ export interface EmailAccount {
   readonly display_name: string | null;
   readonly scopes: readonly string[];
   readonly connected_at: string;
+  /** Google refused the stored token: reconnect before sending from it. */
+  readonly needs_reauth: boolean;
 }
 
 export interface EmailAccountList {

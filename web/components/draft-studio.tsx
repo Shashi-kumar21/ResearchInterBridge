@@ -79,6 +79,7 @@ export function DraftStudio() {
   const [hasCv, setHasCv] = useState(false);
   const [senders, setSenders] = useState<readonly EmailAccount[]>([]);
   const [gmailEnabled, setGmailEnabled] = useState(false);
+  const [sendersFailed, setSendersFailed] = useState(false);
   const [draft, setDraft] = useState<EmailDraft | null>(null);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
@@ -92,15 +93,17 @@ export function DraftStudio() {
       listDrafts(),
       fetchShortlist("shortlisted"),
       listCvVersions(),
-      // The sender picker is optional: drafts still load if this list fails.
-      listEmailAccounts().catch(() => ({ accounts: [], enabled: false })),
+      // The sender picker is optional: drafts still load if this list fails,
+      // and the editor offers a retry instead of pretending Gmail is off.
+      listEmailAccounts().catch(() => null),
     ])
       .then(([draftList, shortlist, cvList, accountList]) => {
         if (cancelled) {
           return;
         }
-        setSenders(accountList.accounts);
-        setGmailEnabled(accountList.enabled);
+        setSendersFailed(accountList === null);
+        setSenders(accountList?.accounts ?? []);
+        setGmailEnabled(accountList?.enabled ?? false);
         setSummaries(draftList.drafts);
         setTargets(shortlist.items.filter((entry) => entry.target_type === "faculty" && entry.target_name));
         setHasCv(cvList.versions.length > 0);
@@ -343,6 +346,27 @@ export function DraftStudio() {
               Not approved. Approval applies to this exact text, recipient, attachment and sending account.
             </p>
           )}
+          {sendersFailed ? (
+            <p className="hint" role="status">
+              Your Gmail accounts could not be loaded, so the sender cannot be chosen right now.{" "}
+              <button
+                type="button"
+                className="button button-quiet"
+                disabled={busy || dirty}
+                onClick={() => {
+                  listEmailAccounts()
+                    .then((list) => {
+                      setSenders(list.accounts);
+                      setGmailEnabled(list.enabled);
+                      setSendersFailed(false);
+                    })
+                    .catch(fail);
+                }}
+              >
+                Try again
+              </button>
+            </p>
+          ) : null}
           {gmailEnabled ? (
             senders.length === 0 ? (
               <p className="hint">
@@ -363,6 +387,7 @@ export function DraftStudio() {
                   {senders.map((account) => (
                     <option key={account.id} value={String(account.id)}>
                       {account.display_name ? `${account.display_name} <${account.email}>` : account.email}
+                      {account.needs_reauth ? " (reconnect needed)" : ""}
                     </option>
                   ))}
                 </select>

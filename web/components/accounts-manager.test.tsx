@@ -16,6 +16,7 @@ const ACCOUNT = {
   display_name: "Asha Rao",
   scopes: ["openid", "https://www.googleapis.com/auth/gmail.send"],
   connected_at: "2026-11-29T10:00:00Z",
+  needs_reauth: false,
 };
 
 function json(body: unknown, status = 200): Response {
@@ -153,5 +154,28 @@ describe("AccountsManager", () => {
     render(<AccountsManager />);
 
     expect(await screen.findByRole("link", { name: /sign in/i })).toBeVisible();
+  });
+
+  it("flags an account Google stopped accepting and offers Reconnect", async () => {
+    listing([{ ...ACCOUNT, needs_reauth: true }]);
+    const user = userEvent.setup();
+    render(<AccountsManager />);
+
+    expect(await screen.findByText("Reconnect needed")).toBeVisible();
+    expect(screen.queryByText("Send only")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Reconnect asha.rao@gmail.com" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+  });
+
+  it("explains that a Gmail account can belong to one student only", async () => {
+    window.history.replaceState(null, "", "/accounts?gmail_error=email_account_taken");
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...window.location, href: "http://localhost:3000/accounts?gmail_error=email_account_taken", assign },
+    });
+    listing([]);
+    render(<AccountsManager />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("can belong to one student only");
   });
 });

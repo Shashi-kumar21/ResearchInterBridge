@@ -28,6 +28,8 @@ const CALLBACK_ERRORS: Readonly<Record<string, string>> = {
     "Google did not grant permission to send email. Click Connect again and leave “Send email on your behalf” ticked.",
   oauth_email_unverified: "That Google account’s email address is not verified, so it cannot be used.",
   oauth_failed: "Google sign-in did not finish. Please try again.",
+  email_account_taken:
+    "That Gmail account is already connected to another student here. Each Gmail account can belong to one student only.",
   session_expired: "Your session expired during Google sign-in. Sign in again, then connect.",
   rate_limited: "Too many connection attempts. Wait a few minutes, then try again.",
   gmail_disabled: "Gmail connection is turned off on this server.",
@@ -201,12 +203,33 @@ export function AccountsManager() {
               <li key={account.id} className="card">
                 <div className="card-head">
                   <h3>{account.email}</h3>
-                  <span className="badge badge-available">{permissionLabel(account)}</span>
+                  {account.needs_reauth ? (
+                    <span className="badge badge-planned">Reconnect needed</span>
+                  ) : (
+                    <span className="badge badge-available">{permissionLabel(account)}</span>
+                  )}
                 </div>
+                {account.needs_reauth ? (
+                  <p className="hint">
+                    Google stopped accepting this connection (for example after a password change or
+                    a removed permission). Emails cannot be sent from it until you reconnect.
+                  </p>
+                ) : null}
                 <p className="hint">
                   {account.display_name ? `Shown to professors as “${account.display_name}”. ` : "No display name on this Google account. "}
                   Connected {formatDate(account.connected_at)}.
                 </p>
+                {account.needs_reauth && enabled ? (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                    aria-label={`Reconnect ${account.email}`}
+                    onClick={connect}
+                  >
+                    Reconnect
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="button button-quiet"
