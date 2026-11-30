@@ -440,3 +440,80 @@ def test_the_oauth_routes_are_rate_limited(
 
     assert client.post("/api/email-accounts/google/start").status_code == 200
     assert client.post("/api/email-accounts/google/start").status_code == 429
+
+
+# --------------------------------------------------------------------------- #
+# Phase 9c: QA n1 / n2 on #57
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "google",
+    [
+        FakeGoogle(scope="openid email"),
+        FakeGoogle(id_token=id_token(aud="someone-else")),
+        FakeGoogle(id_token=id_token(email_verified=False)),
+    ],
+)
+def test_a_refused_grant_is_revoked_at_google(
+    connection: sqlite3.Connection, user: int, tmp_path: Path, google: FakeGoogle
+) -> None:
+    query = begin(connection, user, tmp_path)
+
+    with pytest.raises(EmailAccountError):
+        finish(connection, user, tmp_path, google, state=query["state"])
+
+    assert google.calls[-1] == (
+        gmail_oauth.REVOKE_URL,
+        {"token": REFRESH},
+        gmail_oauth.REVOKE_TIMEOUT_SECONDS,
+    )
+
+
+def test_a_grant_without_a_refresh_token_revokes_the_access_token(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    google = FakeGoogle(refresh_token=None)
+    google.revoke_status = 503  # a failing revoke never hides the real error
+    query = begin(connection, user, tmp_path)
+
+    with pytest.raises(EmailAccountError) as excinfo:
+        finish(connection, user, tmp_path, google, state=query["state"])
+
+    assert excinfo.value.code == "oauth_failed"
+    assert google.calls[-1][:2] == (gmail_oauth.REVOKE_URL, {"token": "ya29.access"})
+
+
+def test_the_callback_redirects_on_an_expired_session_or_a_rate_limit(
+    api: tuple[TestClient, FakeGoogle], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = api
+    url = client.post("/api/email-accounts/google/start").json()["authorization_url"]
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+
+    monkeypatch.setattr(
+        ratelimit,
+        "OAUTH_RULE",
+        ratelimit.RateLimitRule(name="gmail.oauth", limit=1, window_seconds=600),
+    )
+    limited = client.get(
+        "/api/email-accounts/google/callback",
+        params={"state": state, "code": CODE},
+        follow_redirects=False,
+    )
+    assert limited.status_code == 303
+    assert limited.headers["location"] == f"{RETURN}?gmail_error=rate_limited"
+
+    client.cookies.clear()
+    expired = client.get(
+        "/api/email-accounts/google/callback",
+        params={"state": state, "code": CODE},
+        follow_redirects=False,
+    )
+    assert expired.status_code == 303
+    assert expired.headers["location"] == f"{RETURN}?gmail_error=session_expired"
+    client.cookies.set(settings(Path(".")).session_cookie_name, "not-a-live-session")
+    forged = client.get(
+        "/api/email-accounts/google/callback", params={"state": state}, follow_redirects=False
+    )
+    assert forged.headers["location"] == f"{RETURN}?gmail_error=session_expired"

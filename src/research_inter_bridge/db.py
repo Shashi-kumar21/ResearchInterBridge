@@ -781,6 +781,26 @@ MIGRATIONS: tuple[Migration, ...] = (
             "CREATE INDEX IF NOT EXISTS idx_oauth_states_expiry ON oauth_states (expires_at)",
         ),
     ),
+    Migration(
+        version=20,
+        name="draft_sender_account",
+        statements=(
+            # ADR-027. The Gmail account a draft is sent from. It is part of the
+            # approved content: choosing another account, or disconnecting this
+            # one (ON DELETE SET NULL), clears the approval through the trigger.
+            "ALTER TABLE draft_versions ADD COLUMN sender_account_id INTEGER "
+            "REFERENCES connected_email_accounts (id) ON DELETE SET NULL",
+            "DROP TRIGGER IF EXISTS email_approvals_clear_on_change",
+            """
+            CREATE TRIGGER IF NOT EXISTS email_approvals_clear_on_change
+            AFTER UPDATE OF subject, body, recipient, cv_version_id, sender_account_id
+            ON draft_versions
+            BEGIN
+                DELETE FROM email_approvals WHERE draft_id = NEW.draft_id;
+            END
+            """,
+        ),
+    ),
 )
 
 

@@ -188,20 +188,25 @@ def callback(
         )
 
     granted = frozenset(str(payload.get("scope", "")).split())
-    if SCOPE_SEND not in granted or not granted <= ALLOWED_SCOPES:
-        raise EmailAccountError(
-            "the Gmail permission granted is not 'send email only'; connect again and allow "
-            "sending.",
-            code="oauth_scope_invalid",
-        )
     refresh = payload.get("refresh_token")
-    if not isinstance(refresh, str) or not refresh:
-        raise EmailAccountError(
-            "Google did not return a long-lived token; remove the app's access in your Google "
-            "account and connect again.",
-            code="oauth_failed",
-        )
-    claims = _id_token_claims(payload.get("id_token"), settings)
+    try:
+        if SCOPE_SEND not in granted or not granted <= ALLOWED_SCOPES:
+            raise EmailAccountError(
+                "the Gmail permission granted is not 'send email only'; connect again and "
+                "allow sending.",
+                code="oauth_scope_invalid",
+            )
+        if not isinstance(refresh, str) or not refresh:
+            raise EmailAccountError(
+                "Google did not return a long-lived token; remove the app's access in your "
+                "Google account and connect again.",
+                code="oauth_failed",
+            )
+        claims = _id_token_claims(payload.get("id_token"), settings)
+    except EmailAccountError:
+        # Never leave a grant we refused alive at Google (QA n1 on #57).
+        _revoke_issued(payload, post)
+        raise
     expires_in = payload.get("expires_in")
     expires_at = (
         (moment + timedelta(seconds=int(expires_in))).isoformat()
@@ -219,6 +224,20 @@ def callback(
         scopes=tuple(sorted(granted)),
         token_expires_at=expires_at,
     )
+
+
+def _revoke_issued(payload: Mapping[str, object], post: HttpPost | None) -> None:
+    """Best-effort revoke of tokens from a refused grant; logs the error type only."""
+
+    # Revoking the refresh token also revokes its access token; else revoke the access token.
+    for key in ("refresh_token", "access_token"):
+        token = payload.get(key)
+        if isinstance(token, str) and token:
+            try:
+                revoke(token, post=post)
+            except Exception as exc:  # noqa: BLE001 - the refusal itself must still be raised
+                logger.warning("refused grant revoke failed error=%s", type(exc).__name__)
+            return
 
 
 def revoke(token: str, *, post: HttpPost | None = None) -> None:

@@ -933,6 +933,9 @@ export interface DraftVersion {
   readonly body: string;
   readonly recipient: string | null;
   readonly cv_version_id: number | null;
+  /** The connected Gmail account this version is sent from (Phase 9c). */
+  readonly sender_account_id: number | null;
+  readonly sender_email: string | null;
   readonly evidence: readonly DraftEvidence[];
   readonly flags: readonly string[];
   readonly created_at: string;
@@ -993,6 +996,14 @@ export function approveDraft(draftId: number, versionNo: number): Promise<EmailD
   return request<EmailDraft>(`/api/drafts/${draftId}/approve`, {
     method: "POST",
     body: { version_no: versionNo },
+  });
+}
+
+/** Choose the connected Gmail account that sends this draft; null clears it. */
+export function setDraftSender(draftId: number, accountId: number | null): Promise<EmailDraft> {
+  return request<EmailDraft>(`/api/drafts/${draftId}/sender`, {
+    method: "PUT",
+    body: { account_id: accountId },
   });
 }
 

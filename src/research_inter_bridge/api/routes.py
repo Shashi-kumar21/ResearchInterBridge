@@ -33,6 +33,7 @@ from ..errors import (
     DocumentNotFoundError,
     DocumentTooLargeError,
     FactNotFoundError,
+    RateLimitError,
 )
 from ..health import check_health
 from .deps import (
@@ -76,6 +77,7 @@ from .schemas import (
     DraftEvidenceOut,
     DraftListOut,
     DraftOut,
+    DraftSenderRequest,
     DraftSummaryOut,
     DraftVersionOut,
     EmailAccountListOut,
@@ -1566,7 +1568,9 @@ def approve_cv_analysis(
 # --------------------------------------------------------------------------- #
 
 
-def _draft_version_out(version: drafts_service.DraftVersion) -> DraftVersionOut:
+def _draft_version_out(
+    version: drafts_service.DraftVersion, senders: dict[int, str] | None = None
+) -> DraftVersionOut:
     return DraftVersionOut(
         version_no=version.version_no,
         source=version.source,  # type: ignore[arg-type]
@@ -1574,6 +1578,10 @@ def _draft_version_out(version: drafts_service.DraftVersion) -> DraftVersionOut:
         body=version.body,
         recipient=version.recipient,
         cv_version_id=version.cv_version_id,
+        sender_account_id=version.sender_account_id,
+        sender_email=None
+        if version.sender_account_id is None or senders is None
+        else senders.get(version.sender_account_id),
         evidence=[DraftEvidenceOut(**item) for item in version.evidence],
         flags=list(version.flags),
         created_at=version.created_at,
@@ -1581,16 +1589,25 @@ def _draft_version_out(version: drafts_service.DraftVersion) -> DraftVersionOut:
 
 
 def _draft_out(
-    connection: sqlite3.Connection, draft: drafts_service.Draft, user_id: int
+    connection: sqlite3.Connection,
+    draft: drafts_service.Draft,
+    user_id: int,
+    require_sender: bool = False,
 ) -> DraftOut:
-    findings = drafts_service.lint_draft(connection, user_id=user_id, draft_id=draft.id)
+    findings = drafts_service.lint_draft(
+        connection, user_id=user_id, draft_id=draft.id, require_sender=require_sender
+    )
+    # One small indexed read for every sender address shown in the history.
+    senders = {
+        item.id: item.email for item in email_accounts.list_accounts(connection, user_id=user_id)
+    }
     return DraftOut(
         id=draft.id,
         target_type="faculty",
         target_id=draft.target_id,
         target_name=draft.target_name,
-        current=_draft_version_out(draft.current),
-        history=[_draft_version_out(version) for version in draft.history],
+        current=_draft_version_out(draft.current, senders),
+        history=[_draft_version_out(version, senders) for version in draft.history],
         lint=[LintFindingOut(code=f.code, level=f.level, message=f.message) for f in findings],
         approval=None
         if draft.approval is None
@@ -1636,7 +1653,10 @@ def list_email_drafts(
 
 @router.post("/drafts", response_model=DraftOut, tags=["drafts"])
 def create_email_draft(
-    payload: DraftCreateRequest, account: CurrentAccount, connection: Connection
+    payload: DraftCreateRequest,
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
 ) -> DraftOut:
     """Generate (or regenerate) the draft for one professor from verified facts."""
 
@@ -1647,7 +1667,7 @@ def create_email_draft(
         faculty_id=payload.faculty_id,
         cv_version_id=payload.cv_version_id,
     )
-    return _draft_out(connection, draft, account.user_id)
+    return _draft_out(connection, draft, account.user_id, settings.gmail_enabled)
 
 
 @router.get("/drafts/{draft_id}", response_model=DraftOut, tags=["drafts"])
@@ -1655,11 +1675,12 @@ def get_email_draft(
     draft_id: Annotated[int, Path(ge=1)],
     account: CurrentAccount,
     connection: Connection,
+    settings: SettingsDep,
     response: Response,
 ) -> DraftOut:
     response.headers["Cache-Control"] = "no-store"
     draft = drafts_service.get_draft(connection, user_id=account.user_id, draft_id=draft_id)
-    return _draft_out(connection, draft, account.user_id)
+    return _draft_out(connection, draft, account.user_id, settings.gmail_enabled)
 
 
 @router.put("/drafts/{draft_id}", response_model=DraftOut, tags=["drafts"])
@@ -1668,6 +1689,7 @@ def edit_email_draft(
     payload: DraftEditRequest,
     account: CurrentAccount,
     connection: Connection,
+    settings: SettingsDep,
 ) -> DraftOut:
     """Save the student's subject and body as a new version; clears any approval."""
 
@@ -1679,7 +1701,24 @@ def edit_email_draft(
         subject=payload.subject,
         body=payload.body,
     )
-    return _draft_out(connection, draft, account.user_id)
+    return _draft_out(connection, draft, account.user_id, settings.gmail_enabled)
+
+
+@router.put("/drafts/{draft_id}/sender", response_model=DraftOut, tags=["drafts"])
+def set_email_draft_sender(
+    draft_id: Annotated[int, Path(ge=1)],
+    payload: DraftSenderRequest,
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+) -> DraftOut:
+    """Choose which connected Gmail account sends this draft; clears any approval."""
+
+    _check_draft_budget(connection, account.user_id)
+    draft = drafts_service.set_sender(
+        connection, user_id=account.user_id, draft_id=draft_id, account_id=payload.account_id
+    )
+    return _draft_out(connection, draft, account.user_id, settings.gmail_enabled)
 
 
 @router.post("/drafts/{draft_id}/approve", response_model=DraftOut, tags=["drafts"])
@@ -1688,25 +1727,33 @@ def approve_email_draft(
     payload: DraftApproveRequest,
     account: CurrentAccount,
     connection: Connection,
+    settings: SettingsDep,
 ) -> DraftOut:
     """Approve the exact reviewed version. Nothing is sent (sending is Phase 10)."""
 
     _check_draft_budget(connection, account.user_id)
     draft = drafts_service.approve(
-        connection, user_id=account.user_id, draft_id=draft_id, version_no=payload.version_no
+        connection,
+        user_id=account.user_id,
+        draft_id=draft_id,
+        version_no=payload.version_no,
+        require_sender=settings.gmail_enabled,
     )
-    return _draft_out(connection, draft, account.user_id)
+    return _draft_out(connection, draft, account.user_id, settings.gmail_enabled)
 
 
 @router.delete("/drafts/{draft_id}/approval", response_model=DraftOut, tags=["drafts"])
 def withdraw_email_draft_approval(
-    draft_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+    draft_id: Annotated[int, Path(ge=1)],
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
 ) -> DraftOut:
     """Undo an approval before sending."""
 
     _check_draft_budget(connection, account.user_id)
     draft = drafts_service.withdraw_approval(connection, user_id=account.user_id, draft_id=draft_id)
-    return _draft_out(connection, draft, account.user_id)
+    return _draft_out(connection, draft, account.user_id, settings.gmail_enabled)
 
 
 # --------------------------------------------------------------------------- #
@@ -1759,34 +1806,44 @@ def start_gmail_connection(
 
 @router.get("/email-accounts/google/callback", tags=["email-accounts"], response_model=None)
 def finish_gmail_connection(
-    account: CurrentAccount,
-    token: Token,
+    request: Request,
     connection: Connection,
     settings: SettingsDep,
     state: Annotated[str | None, Query(max_length=200)] = None,
     code: Annotated[str | None, Query(max_length=2000)] = None,
     error: Annotated[str | None, Query(max_length=100)] = None,
 ) -> RedirectResponse:
-    """Google redirects here. The browser is sent back with a status code only:
-    no code, state or token ever appears in the redirect or a log line."""
+    """Google redirects here. The browser is always sent back to the accounts page
+    with a short status code (an expired session or a rate limit included): no
+    code, state or token ever appears in the redirect or a log line."""
 
-    _check_oauth_budget(connection, account.user_id)
+    def back(query: str) -> RedirectResponse:
+        return RedirectResponse(f"{settings.gmail_return_url}?{query}", status_code=303)
+
+    token = request.cookies.get(settings.session_cookie_name)
+    if not token:
+        return back("gmail_error=session_expired")
     try:
+        user_id = auth.resolve_session(connection, token).user_id
+    except AuthError:
+        return back("gmail_error=session_expired")
+    try:
+        _check_oauth_budget(connection, user_id)
         gmail_oauth.callback(
             connection,
             email_accounts.vault_from_settings(settings),
             settings,
-            user_id=account.user_id,
+            user_id=user_id,
             session_token=token,
             state=state,
             code=code,
             error=error,
         )
+    except RateLimitError:
+        return back("gmail_error=rate_limited")
     except email_accounts.EmailAccountError as exc:
-        return RedirectResponse(
-            f"{settings.gmail_return_url}?gmail_error={exc.code}", status_code=303
-        )
-    return RedirectResponse(f"{settings.gmail_return_url}?gmail=connected", status_code=303)
+        return back(f"gmail_error={exc.code}")
+    return back("gmail=connected")
 
 
 @router.delete(

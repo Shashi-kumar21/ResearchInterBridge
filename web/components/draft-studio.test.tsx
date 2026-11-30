@@ -29,6 +29,8 @@ function version(no: number, overrides: Record<string, unknown> = {}) {
     body: "Dear Professor Jane Doe,\n\nYour paper caught my interest.",
     recipient: "jane.doe@cs.example.edu",
     cv_version_id: 7,
+    sender_account_id: null,
+    sender_email: null,
     evidence: [{ claim: "Paper: Protein Folding", source: "https://doi.org/10.1234/pf" }],
     flags: [],
     created_at: "2026-11-28T10:00:00Z",
@@ -319,6 +321,8 @@ describe("DraftStudio", () => {
 
     expect(screen.getByLabelText("Message")).toHaveValue("First wording.");
     expect(screen.getByText(/Save it to make it the current version/)).toBeVisible();
+    // QA nit on #55: with unsaved changes another version cannot overwrite the editor.
+    expect(screen.getByRole("button", { name: "Use version 1" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Saved as a new version.")).toBeVisible();
     const put = calls().find((call) => call.method === "PUT");

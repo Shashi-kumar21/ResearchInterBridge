@@ -121,6 +121,8 @@ class LintInput:
     #: Sender display name and address, once an account is connected (Phase 9).
     sender_name: str | None = None
     sender_address: str | None = None
+    #: When Gmail sending is enabled, a draft must name its sending account.
+    require_sender: bool = False
 
 
 def lint(draft: LintInput) -> tuple[Finding, ...]:
@@ -147,6 +149,8 @@ def lint(draft: LintInput) -> tuple[Finding, ...]:
             "This professor has no verified, current email address; the draft cannot be "
             "approved until one is verified on their official page.",
         )
+    if draft.require_sender and draft.sender_address is None:
+        block("sender_missing", "Choose the connected Gmail account to send this email from.")
     if draft.sender_address is not None and _NOREPLY_RE.search(draft.sender_address):
         block("sender_noreply", "Send from your own address, not a no-reply address.")
     if draft.sender_name is not None and not draft.sender_name.strip():

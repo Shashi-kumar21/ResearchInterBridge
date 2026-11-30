@@ -619,6 +619,12 @@ class DraftEditRequest(_StrictModel):
     body: str = Field(max_length=10_000)
 
 
+class DraftSenderRequest(_StrictModel):
+    """One of the student's connected accounts, or null to clear the choice."""
+
+    account_id: int | None = Field(default=None, ge=1)
+
+
 class DraftApproveRequest(_StrictModel):
     """The version number the student reviewed; approval fails if it changed."""
 
@@ -643,6 +649,10 @@ class DraftVersionOut(BaseModel):
     body: str
     recipient: str | None
     cv_version_id: int | None
+    #: The connected Gmail account this version is sent from; None if not chosen
+    #: or disconnected since.
+    sender_account_id: int | None
+    sender_email: str | None
     evidence: list[DraftEvidenceOut]
     flags: list[str]
     created_at: str
