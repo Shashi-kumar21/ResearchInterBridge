@@ -364,3 +364,14 @@ def test_migration_21_stops_on_duplicate_google_accounts(tmp_path: Path) -> None
 
         assert "duplicate_google_accounts_disconnect_extra_rows_first" in str(excinfo.value)
         assert db.current_version(connection) == 20
+
+
+def test_undoing_twice_says_already_undone(connection: sqlite3.Connection, tmp_path: Path) -> None:
+    user, draft_id = approved(connection, tmp_path)
+    send = sends.queue(connection, user_id=user, draft_id=draft_id, now=NOW)
+    sends.cancel(connection, user_id=user, send_id=send.id, now=NOW)
+
+    with pytest.raises(SendError) as excinfo:
+        sends.cancel(connection, user_id=user, send_id=send.id, now=NOW)
+
+    assert excinfo.value.code == "send_already_undone"

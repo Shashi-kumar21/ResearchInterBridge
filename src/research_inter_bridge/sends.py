@@ -185,6 +185,8 @@ def cancel(
         ).fetchone()
         if row is None:
             raise SendError(f"send {send_id} was not found.", code="send_missing")
+        if cursor.rowcount == 0 and row["status"] == "cancelled":
+            raise SendError("this email was already undone.", code="send_already_undone")
         if cursor.rowcount == 0:
             raise SendError(
                 "too late to undo: this email is already being sent or has finished.",
