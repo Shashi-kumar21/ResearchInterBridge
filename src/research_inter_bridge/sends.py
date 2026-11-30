@@ -9,8 +9,9 @@ Rules enforced here:
   ``queued``, ``sending`` or ``sent`` row per ``(draft, content hash)``.
   Queuing again returns the existing row, so a double click or a retry never
   sends twice. A ``cancelled`` or ``failed`` send can be queued again.
-* **Caps.** :data:`USER_HOURLY_CAP` and :data:`USER_DAILY_CAP` per student and
-  :data:`GLOBAL_DAILY_CAP` for the server, over rolling windows. They count
+* **Caps.** A per-student daily cap from the student's plan (ADR-029: Free 20,
+  Established 50) and a global daily cap, over rolling 24-hour windows, passed
+  in as :class:`Limits`. They count
   ``queued``, ``sending``, ``sent`` and ``unknown`` rows (anything that may
   reach a professor). The count and the insert share one ``BEGIN IMMEDIATE``
   transaction, so parallel clicks cannot both pass a cap.
@@ -32,10 +33,6 @@ from . import db, drafts, email_accounts
 from .errors import EmailAccountError, SendError
 
 UNDO_SECONDS = 60
-USER_HOURLY_CAP = 3
-USER_DAILY_CAP = 10
-GLOBAL_DAILY_CAP = 500
-HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
 
 #: Statuses that may reach (or may have reached) a professor; caps count these.
@@ -61,10 +58,23 @@ class Send:
 
 
 @dataclass(frozen=True, slots=True)
-class Allowance:
-    """Sends left in each window, for the UI."""
+class Limits:
+    """The caps that apply to one student (see :mod:`plans`)."""
 
-    hour_left: int
+    plan: str = "free"
+    user_daily: int = 20
+    global_daily: int = 500
+
+
+DEFAULT_LIMITS = Limits()
+
+
+@dataclass(frozen=True, slots=True)
+class Allowance:
+    """Sends left today, for the UI."""
+
+    plan: str
+    daily_cap: int
     day_left: int
 
 
@@ -91,6 +101,7 @@ def queue(
     draft_id: int,
     now: datetime | None = None,
     confirm_resend: bool = False,
+    limits: Limits = DEFAULT_LIMITS,
 ) -> Send:
     """Queue the approved current version; idempotent per approval.
 
@@ -146,7 +157,7 @@ def queue(
                     "Gmail Sent folder, then confirm to send again.",
                     code="send_outcome_unknown",
                 )
-        _check_caps(connection, user_id, moment)
+        _check_caps(connection, user_id, moment, limits)
         stamp = utc_iso(moment)
         cursor = connection.execute(
             "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
@@ -258,12 +269,17 @@ def latest_status(connection: sqlite3.Connection, *, user_id: int) -> dict[int, 
 
 
 def allowance(
-    connection: sqlite3.Connection, *, user_id: int, now: datetime | None = None
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    now: datetime | None = None,
+    limits: Limits = DEFAULT_LIMITS,
 ) -> Allowance:
     moment = now or datetime.now(UTC)
     return Allowance(
-        hour_left=max(0, USER_HOURLY_CAP - _count(connection, moment - HOUR, user_id)),
-        day_left=max(0, USER_DAILY_CAP - _count(connection, moment - DAY, user_id)),
+        plan=limits.plan,
+        daily_cap=limits.user_daily,
+        day_left=max(0, limits.user_daily - _count(connection, moment - DAY, user_id)),
     )
 
 
@@ -325,13 +341,14 @@ def _retry_after(
     return max(1, int((leaves - moment).total_seconds()) + 1)
 
 
-def _check_caps(connection: sqlite3.Connection, user_id: int, moment: datetime) -> None:
+def _check_caps(
+    connection: sqlite3.Connection, user_id: int, moment: datetime, limits: Limits
+) -> None:
     """Must run inside the queuing transaction (QA point 2 on Phase 10)."""
 
     checks = (
-        (user_id, HOUR, USER_HOURLY_CAP, "send_limit_hour", "an hour"),
-        (user_id, DAY, USER_DAILY_CAP, "send_limit_day", "a day"),
-        (None, DAY, GLOBAL_DAILY_CAP, "send_limit_global", "a day across the service"),
+        (user_id, DAY, limits.user_daily, "send_limit_day", "a day on your plan"),
+        (None, DAY, limits.global_daily, "send_limit_global", "a day across the service"),
     )
     for subject, window, cap, code, label in checks:
         if _count(connection, moment - window, subject) >= cap:
