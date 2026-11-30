@@ -10,6 +10,10 @@ workers can't race past them:
   :data:`WARMUP_DAYS` sending days from :data:`WARMUP_START` per day up to the
   student's plan cap. The ceiling is the minimum of the plan cap and the
   warm-up step, over a rolling 24 hours.
+* **Daily caps at claim:** the student's plan cap and the global cap are
+  checked again on the claim day (UTC), so a hold can never push a send into
+  a day that is already full (QA n1 on #67). Excess waits until the next UTC
+  midnight.
 * **University cap:** at most :data:`UNIVERSITY_DAILY_CAP` initial emails per
   student per university per university-local calendar day, across all of
   the student's accounts. It is counted on the claim day, so a re-queued or
@@ -103,6 +107,7 @@ def check(
     now: datetime,
     plan_cap: int,
     university_zone: tzinfo,
+    global_cap: int | None = None,
 ) -> Hold | None:
     """The first guardrail that holds this due row, or ``None`` to claim it.
 
@@ -110,6 +115,26 @@ def check(
     """
 
     placeholders = ", ".join("?" for _ in CLAIMED)
+    day_start = datetime.combine(now.astimezone(UTC).date(), time(0, 0), tzinfo=UTC)
+    day_bounds = (iso(day_start), iso(day_start + timedelta(days=1)))
+    midnight = day_start + timedelta(days=1)
+    student_today = _count(
+        connection,
+        f"SELECT COUNT(*) FROM email_sends WHERE user_id = ? AND status IN ({placeholders}) "  # noqa: S608
+        f"AND claimed_at >= ? AND claimed_at < ?",
+        (int(row["user_id"]), *CLAIMED, *day_bounds),
+    )
+    if student_today >= plan_cap:
+        return Hold("plan_daily_cap", midnight)
+    if global_cap is not None:
+        everyone_today = _count(
+            connection,
+            f"SELECT COUNT(*) FROM email_sends WHERE status IN ({placeholders}) "  # noqa: S608
+            f"AND claimed_at >= ? AND claimed_at < ?",
+            (*CLAIMED, *day_bounds),
+        )
+        if everyone_today >= global_cap:
+            return Hold("global_daily_cap", midnight)
     account_id = row["sender_account_id"]
     if account_id is not None:
         account_id = int(account_id)

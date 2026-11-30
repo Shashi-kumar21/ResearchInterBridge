@@ -26,6 +26,10 @@ dependencies = [
     # rotation, ADR-027). The standard library has no authenticated symmetric
     # encryption; this is the maintained, audited reference implementation.
     "cryptography>=44.0.1",
+    # IANA timezone data for zoneinfo (ADR-029: recipient-local days, DST).
+    # Linux and macOS ship it with the OS; Windows has none, so without this
+    # package zoneinfo cannot resolve 'Europe/Berlin'. Offline, data only.
+    "tzdata>=2025.2",
 ]
 
 [project.optional-dependencies]

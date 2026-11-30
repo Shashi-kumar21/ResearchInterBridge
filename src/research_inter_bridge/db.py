@@ -941,6 +941,10 @@ MIGRATIONS: tuple[Migration, ...] = (
             # The 5-per-university cap.
             "CREATE INDEX idx_email_sends_university ON email_sends "
             "(user_id, university_key, claimed_at)",
+            # Plan and global daily caps re-checked at claim (QA n1 on #67).
+            "CREATE INDEX idx_email_sends_user_claimed ON email_sends (user_id, claimed_at)",
+            "CREATE INDEX idx_email_sends_claimed ON email_sends (claimed_at) "
+            "WHERE claimed_at IS NOT NULL",
         ),
     ),
 )

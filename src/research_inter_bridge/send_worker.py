@@ -146,16 +146,17 @@ def claim(
         ).fetchone()
         if row is None:
             return None
-        plan_cap = (
-            plans.limits_for(connection, settings, user_id=int(row["user_id"])).user_daily
+        limits = (
+            plans.limits_for(connection, settings, user_id=int(row["user_id"]))
             if settings is not None
-            else DEFAULT_PLAN_CAP
+            else None
         )
         hold = sendpolicy.check(
             connection,
             row,
             now=now,
-            plan_cap=plan_cap,
+            plan_cap=limits.user_daily if limits else DEFAULT_PLAN_CAP,
+            global_cap=limits.global_daily if limits else None,
             university_zone=university_zone(connection, row),
         )
         if hold is not None:

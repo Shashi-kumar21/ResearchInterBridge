@@ -380,3 +380,52 @@ def test_resume_route_is_user_scoped(api: tuple[TestClient, int]) -> None:  # no
     assert client.post("/api/sends/999/resume").status_code == 404
     listing = client.get(f"/api/drafts/{draft_id}/sends").json()
     assert listing["sends"][0]["hold_reason"] is None
+
+
+def test_the_plan_cap_is_enforced_again_at_claim(
+    connection: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QA n1 on #67: a hold can never push a send into a day that is already full."""
+
+    monkeypatch.setattr(send_worker, "DEFAULT_PLAN_CAP", 2)
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    user, _, send = queued(connection, tmp_path, now)
+    other = email_accounts.save_account(
+        connection,
+        VAULT,
+        user_id=user,
+        google_sub="sub-3",
+        email="asha.x@gmail.com",
+        display_name="Asha Rao",
+        refresh_token="1//r3",
+        scopes=("https://www.googleapis.com/auth/gmail.send",),
+    )
+    history(
+        connection,
+        send,
+        user=user,
+        claimed=[now - timedelta(hours=1), now - timedelta(hours=2)],
+        account=other.id,
+    )
+
+    assert send_worker.claim(connection, send.id, now=now + LATER) is None
+
+    row = connection.execute("SELECT * FROM email_sends WHERE id = ?", (send.id,)).fetchone()
+    assert row["hold_reason"] == "plan_daily_cap"
+    assert datetime.fromisoformat(row["send_after"]) == datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+
+
+def test_the_global_cap_is_enforced_again_at_claim(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    user, _, send = queued(connection, tmp_path, now)
+    row = connection.execute("SELECT * FROM email_sends WHERE id = ?", (send.id,)).fetchone()
+    history(connection, send, user=user, claimed=[now - timedelta(hours=3)], account=None)
+    connection.execute("UPDATE email_sends SET sender_account_id = NULL WHERE id != ?", (send.id,))
+
+    hold = sendpolicy.check(
+        connection, row, now=now + LATER, plan_cap=20, global_cap=1, university_zone=UTC
+    )
+
+    assert hold is not None and hold.reason == "global_daily_cap"

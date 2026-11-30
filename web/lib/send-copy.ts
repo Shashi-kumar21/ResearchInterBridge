@@ -48,6 +48,8 @@ const HOLDS: Readonly<Record<string, string>> = {
   spacing: "emails from one Gmail account go out at least 90 seconds apart.",
   account_ceiling: "this Gmail account has reached today’s limit (new accounts warm up over a week).",
   university_cap: "at most 5 emails per university per day.",
+  plan_daily_cap: "you have reached today’s limit for your plan.",
+  global_daily_cap: "the service has reached today’s sending limit.",
 };
 
 export const UNKNOWN_OUTCOME =
