@@ -57,6 +57,13 @@ ALIASES = {
 
 #: Countries with one official civil time although ``zone.tab`` lists more.
 OFFICIAL = {"CN": "Asia/Shanghai"}
+#: Multi-zone countries where almost every university uses the capital's zone:
+#: pre-selected in the picker, still confirmed by the student (QA n1 on #68).
+SUGGESTED = {"ES": "Europe/Madrid", "PT": "Europe/Lisbon", "CL": "America/Santiago"}
+
+
+def suggested_zone(code: str | None) -> str | None:
+    return SUGGESTED.get(code or "")
 
 
 @dataclass(frozen=True, slots=True)

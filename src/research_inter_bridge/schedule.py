@@ -51,7 +51,9 @@ def _holidays(country_code: str, year: int) -> dict[date, str]:
     except ImportError:  # pragma: no cover - a declared dependency
         return {}
     try:
-        return dict(holidays.country_holidays(country_code, years=year))
+        # Always English names: the package otherwise follows the machine's
+        # locale, and the advice must read the same everywhere (QA B1 on #68).
+        return dict(holidays.country_holidays(country_code, years=year, language="en_US"))
     except (NotImplementedError, KeyError):
         return {}  # a country the package does not cover: nothing invented
 
@@ -60,6 +62,17 @@ def holiday_name(country_code: str | None, day: date) -> str | None:
     if not country_code:
         return None
     return _holidays(country_code, day.year).get(day)
+
+
+def validate_closures(path: str | Path) -> None:
+    """Start-up check for ``RIB_CLOSURES_FILE``; raises ``ValueError`` with the reason."""
+
+    if not Path(path).is_file():
+        raise ValueError(f"{path} does not exist")
+    closures = load_closures(path)
+    for closure in closures:
+        if closure.end < closure.start:
+            raise ValueError(f"closure {closure.label!r} ends before it starts")
 
 
 def load_closures(path: str | Path | None) -> tuple[Closure, ...]:

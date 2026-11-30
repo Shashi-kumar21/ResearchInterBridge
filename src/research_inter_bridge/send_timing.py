@@ -24,6 +24,8 @@ class Timing:
     zone_source: str | None
     country_code: str | None
     zone_options: tuple[str, ...]
+    #: Pre-selected in the picker for a multi-zone country (still confirmed).
+    suggested_zone: str | None
     university_key: str | None
     country: str | None
     recipient_now: datetime | None
@@ -59,7 +61,17 @@ def timing(
     )
     if picked.zone is None:
         return Timing(
-            None, None, picked.country_code, picked.options, university, country, None, (), None, ()
+            None,
+            None,
+            picked.country_code,
+            picked.options,
+            timezones.suggested_zone(picked.country_code),
+            university,
+            country,
+            None,
+            (),
+            None,
+            (),
         )
     zone = ZoneInfo(picked.zone)
     closures = schedule.load_closures(settings.closures_file)
@@ -71,6 +83,7 @@ def timing(
         zone_source=picked.source,
         country_code=picked.country_code,
         zone_options=picked.options,
+        suggested_zone=None,
         university_key=university,
         country=country,
         recipient_now=moment.astimezone(zone),

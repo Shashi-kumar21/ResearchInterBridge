@@ -756,6 +756,7 @@ class SendTimingOut(BaseModel):
     country_code: str | None
     #: Zones to choose from when the country has several (empty otherwise).
     zone_options: list[str]
+    suggested_zone: str | None = None
     recipient_now: str | None
     advice_now: list[str]
     recommended_at: str | None

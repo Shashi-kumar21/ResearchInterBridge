@@ -134,12 +134,12 @@ def test_evenings_weekends_december_and_holidays_are_advised_against() -> None:
     december = schedule.recommend(datetime(2026, 12, 7, 10, tzinfo=UTC), BERLIN, country_code="DE")
     assert december.at == datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
     assert december.reasons[0].startswith("December")
-    assert "public holiday: Neujahr" in december.reasons
+    assert "public holiday: New Year's Day" in december.reasons  # English on every runner
 
     easter_monday = schedule.recommend(
         datetime(2027, 3, 29, 9, tzinfo=UTC), BERLIN, country_code="DE"
     )
-    assert easter_monday.reasons == ("public holiday: Ostermontag",)
+    assert easter_monday.reasons == ("public holiday: Easter Monday",)
     assert easter_monday.at == datetime(2027, 3, 30, 7, 0, tzinfo=UTC)  # 09:00 CEST, after DST
 
 
@@ -299,3 +299,41 @@ def test_timing_and_timezone_routes(api: tuple[TestClient, int]) -> None:  # noq
 
     refused = client.put(f"/api/drafts/{draft_id}/timezone", json={"zone": "America/New_York"})
     assert refused.status_code == 400 and refused.json()["error"]["code"] == "invalid_timezone"
+
+
+def test_a_closures_file_is_validated_at_start_up(tmp_path: Path) -> None:
+    from research_inter_bridge.errors import ConfigError
+
+    good = tmp_path / "ok.json"
+    good.write_text(
+        '[{"start": "2027-08-01", "end": "2027-08-31", "label": "Summer"}]', encoding="utf-8"
+    )
+    assert settings(tmp_path, closures_file=good).closures_file == good
+    for name, text in (
+        ("bad.json", "not json"),
+        ("rev.json", '[{"start": "2027-08-31", "end": "2027-08-01"}]'),
+        ("key.json", '[{"end": "2027-08-01"}]'),
+    ):
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ConfigError):
+            settings(tmp_path, closures_file=path)
+    with pytest.raises(ConfigError):
+        settings(tmp_path, closures_file=tmp_path / "missing.json")
+
+
+def test_spain_suggests_the_capitals_zone_but_still_asks(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    faculty_id = professor(
+        connection,
+        fac.FacultyQuery(country="Spain"),
+        country="Spain",
+        institution="Universidad de Granada",
+    )
+    user = student(connection, tmp_path)
+    draft = drafts.generate(connection, user_id=user, faculty_id=faculty_id)
+
+    advice = send_timing.timing(connection, settings(tmp_path), user_id=user, draft_id=draft.id)
+
+    assert advice.zone is None and advice.suggested_zone == "Europe/Madrid"

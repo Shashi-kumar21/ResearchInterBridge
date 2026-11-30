@@ -103,6 +103,7 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
       .then((value) => {
         if (!cancelled) {
           setTiming(value);
+          setZoneChoice(value.suggested_zone ?? "");
         }
       })
       .catch(() => {

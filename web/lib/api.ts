@@ -1111,6 +1111,8 @@ export interface SendTiming {
   readonly zone_source: "confirmed" | "country" | null;
   readonly country_code: string | null;
   readonly zone_options: readonly string[];
+  /** Pre-selected in the picker (capital's zone), still confirmed by the student. */
+  readonly suggested_zone?: string | null;
   readonly recipient_now: string | null;
   readonly advice_now: readonly string[];
   readonly recommended_at: string | null;

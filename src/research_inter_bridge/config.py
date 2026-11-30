@@ -182,6 +182,17 @@ class Settings:
                 f"{_setting_name('plan_free_daily')} must not exceed "
                 f"{_setting_name('plan_established_daily')}."
             )
+        if self.closures_file is not None:
+            from .schedule import validate_closures  # noqa: PLC0415 - avoids an import cycle
+
+            try:
+                validate_closures(self.closures_file)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise ConfigError(
+                    f"{_setting_name('closures_file')} is not a valid closures file: {exc}. "
+                    'Expected a JSON list like [{"start": "2027-08-01", "end": "2027-08-31", '
+                    '"label": "Summer break", "country": "DE"}].'
+                ) from exc
         if self.send_global_daily < 1:
             raise ConfigError(f"{_setting_name('send_global_daily')} must be at least 1.")
         if self.gmail_enabled:

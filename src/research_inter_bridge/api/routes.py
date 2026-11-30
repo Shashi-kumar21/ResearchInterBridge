@@ -2016,6 +2016,7 @@ def _timing_out(advice: send_timing.Timing) -> SendTimingOut:
         zone_source=advice.zone_source,  # type: ignore[arg-type]
         country_code=advice.country_code,
         zone_options=list(advice.zone_options) if advice.zone_source != "country" else [],
+        suggested_zone=advice.suggested_zone,
         recipient_now=None if advice.recipient_now is None else advice.recipient_now.isoformat(),
         advice_now=list(advice.advice_now),
         recommended_at=None
