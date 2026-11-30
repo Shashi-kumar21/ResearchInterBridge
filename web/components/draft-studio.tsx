@@ -14,9 +14,12 @@ import {
   getDraft,
   listCvVersions,
   listDrafts,
+  listEmailAccounts,
   saveDraft,
+  setDraftSender,
   withdrawDraftApproval,
   type DraftSummary,
+  type EmailAccount,
   type EmailDraft,
   type LintFinding,
   type ShortlistEntry,
@@ -74,6 +77,8 @@ export function DraftStudio() {
   const [summaries, setSummaries] = useState<readonly DraftSummary[]>([]);
   const [targets, setTargets] = useState<readonly ShortlistEntry[]>([]);
   const [hasCv, setHasCv] = useState(false);
+  const [senders, setSenders] = useState<readonly EmailAccount[]>([]);
+  const [gmailEnabled, setGmailEnabled] = useState(false);
   const [draft, setDraft] = useState<EmailDraft | null>(null);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
@@ -83,11 +88,19 @@ export function DraftStudio() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listDrafts(), fetchShortlist("shortlisted"), listCvVersions()])
-      .then(([draftList, shortlist, cvList]) => {
+    Promise.all([
+      listDrafts(),
+      fetchShortlist("shortlisted"),
+      listCvVersions(),
+      // The sender picker is optional: drafts still load if this list fails.
+      listEmailAccounts().catch(() => ({ accounts: [], enabled: false })),
+    ])
+      .then(([draftList, shortlist, cvList, accountList]) => {
         if (cancelled) {
           return;
         }
+        setSenders(accountList.accounts);
+        setGmailEnabled(accountList.enabled);
         setSummaries(draftList.drafts);
         setTargets(shortlist.items.filter((entry) => entry.target_type === "faculty" && entry.target_name));
         setHasCv(cvList.versions.length > 0);
@@ -223,6 +236,19 @@ export function DraftStudio() {
     );
   }
 
+  function chooseSender(current: EmailDraft, value: string): void {
+    const accountId = value === "" ? null : Number(value);
+    const chosen = senders.find((account) => account.id === accountId);
+    const wasApproved = current.approval !== null;
+    run(
+      () => setDraftSender(current.id, accountId),
+      () => {
+        const base = chosen ? `This draft will be sent from ${chosen.email}.` : "Sending account cleared.";
+        return wasApproved ? `${base} The change cleared your approval; review and approve again.` : base;
+      },
+    );
+  }
+
   if (state === "loading") {
     return <LoadingPanel message="Loading your drafts and shortlist…" />;
   }
@@ -313,8 +339,42 @@ export function DraftStudio() {
               Nothing has been sent; sending comes later.
             </p>
           ) : (
-            <p className="hint">Not approved. Approval applies to this exact text, recipient and attachment.</p>
+            <p className="hint">
+              Not approved. Approval applies to this exact text, recipient, attachment and sending account.
+            </p>
           )}
+          {gmailEnabled ? (
+            senders.length === 0 ? (
+              <p className="hint">
+                No Gmail account connected, so this draft cannot be approved yet.{" "}
+                <a href="/accounts">Connect a Gmail account</a>.
+              </p>
+            ) : (
+              <div className="field">
+                <label htmlFor="draft-sender">Send from</label>
+                <select
+                  id="draft-sender"
+                  value={draft.current.sender_account_id === null ? "" : String(draft.current.sender_account_id)}
+                  disabled={busy || dirty}
+                  aria-describedby="draft-sender-hint"
+                  onChange={(event) => chooseSender(draft, event.target.value)}
+                >
+                  <option value="">Choose a connected account…</option>
+                  {senders.map((account) => (
+                    <option key={account.id} value={String(account.id)}>
+                      {account.display_name ? `${account.display_name} <${account.email}>` : account.email}
+                    </option>
+                  ))}
+                </select>
+                <p className="hint" id="draft-sender-hint">
+                  {dirty
+                    ? "Save or discard your changes before changing the sender."
+                    : "Changing the account clears any approval. "}
+                  {dirty ? null : <a href="/accounts">Manage accounts</a>}
+                </p>
+              </div>
+            )
+          ) : null}
           <div className="field">
             <label htmlFor="draft-subject">Subject</label>
             <input

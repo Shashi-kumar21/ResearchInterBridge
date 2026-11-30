@@ -1010,3 +1010,48 @@ export function setDraftSender(draftId: number, accountId: number | null): Promi
 export function withdrawDraftApproval(draftId: number): Promise<EmailDraft> {
   return request<EmailDraft>(`/api/drafts/${draftId}/approval`, { method: "DELETE" });
 }
+
+// --------------------------------------------------------------------------- //
+// connected Gmail accounts (Phase 9, ADR-027)
+// --------------------------------------------------------------------------- //
+
+/** A connected account. The API never returns a token. */
+export interface EmailAccount {
+  readonly id: number;
+  readonly provider: "gmail";
+  readonly email: string;
+  readonly display_name: string | null;
+  readonly scopes: readonly string[];
+  readonly connected_at: string;
+}
+
+export interface EmailAccountList {
+  readonly accounts: readonly EmailAccount[];
+  /** False when Gmail is turned off on this server. */
+  readonly enabled: boolean;
+}
+
+export function listEmailAccounts(): Promise<EmailAccountList> {
+  return request<EmailAccountList>("/api/email-accounts");
+}
+
+export function startGmailConnection(): Promise<{ readonly authorization_url: string }> {
+  return request<{ readonly authorization_url: string }>("/api/email-accounts/google/start", {
+    method: "POST",
+  });
+}
+
+export function disconnectEmailAccount(accountId: number): Promise<void> {
+  return request<void>(`/api/email-accounts/${accountId}`, { method: "DELETE" });
+}
+
+/** Only Google's own sign-in page may be opened from the Connect button. */
+export function isGoogleAuthorizationUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname === "accounts.google.com";
+  } catch {
+    return false;
+  }
+}
+

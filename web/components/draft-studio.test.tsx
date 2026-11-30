@@ -74,6 +74,8 @@ interface State {
   current: ReturnType<typeof draft>;
   onApprove?: () => Response;
   onSave?: (body: { subject: string; body: string }) => Response;
+  accounts?: unknown[];
+  gmail?: boolean;
 }
 
 function router(state: State) {
@@ -89,6 +91,21 @@ function router(state: State) {
     }
     if (url.endsWith("/api/cv/versions")) {
       return Promise.resolve(json({ versions: state.cv }));
+    }
+    if (url.endsWith("/api/email-accounts")) {
+      return Promise.resolve(json({ accounts: state.accounts ?? [], enabled: state.gmail ?? false }));
+    }
+    if (url.endsWith("/sender") && method === "PUT") {
+      const accounts = (state.accounts ?? []) as { id: number; email: string }[];
+      const chosen = accounts.find((item) => item.id === body.account_id);
+      const next = version(state.current.current.version_no + 1, {
+        subject: state.current.current.subject,
+        body: state.current.current.body,
+        sender_account_id: chosen ? chosen.id : null,
+        sender_email: chosen ? chosen.email : null,
+      });
+      state.current = { ...state.current, current: next, history: [next, ...state.current.history], approval: null };
+      return Promise.resolve(json(state.current));
     }
     if (url.endsWith("/api/drafts") && method === "POST") {
       return Promise.resolve(json(state.current));
@@ -328,5 +345,55 @@ describe("DraftStudio", () => {
     const put = calls().find((call) => call.method === "PUT");
     expect(put?.body).toEqual({ subject: "Old subject", body: "First wording." });
   });
-});
 
+  describe("sender picker (Phase 9d)", () => {
+    const ACCOUNTS = [
+      { id: 3, provider: "gmail", email: "asha.rao@gmail.com", display_name: "Asha Rao", scopes: [], connected_at: "2026-11-29T10:00:00Z" },
+      { id: 4, provider: "gmail", email: "asha.lab@gmail.com", display_name: null, scopes: [], connected_at: "2026-11-29T10:00:00Z" },
+    ];
+
+    it("is hidden when Gmail is off on this server", async () => {
+      fetchMock.mockImplementation(router(ready()));
+      const user = userEvent.setup();
+      render(<DraftStudio />);
+      await openJane(user);
+
+      expect(screen.queryByLabelText("Send from")).toBeNull();
+      expect(screen.queryByText(/No Gmail account connected/)).toBeNull();
+    });
+
+    it("links to the accounts page when no account is connected", async () => {
+      fetchMock.mockImplementation(router(ready({ gmail: true })));
+      const user = userEvent.setup();
+      render(<DraftStudio />);
+      await openJane(user);
+
+      expect(screen.getByText(/No Gmail account connected/)).toBeVisible();
+      expect(screen.getByRole("link", { name: "Connect a Gmail account" })).toHaveAttribute("href", "/accounts");
+    });
+
+    it("chooses the sending account, says the approval was cleared, and locks while dirty", async () => {
+      const state = ready({ gmail: true, accounts: ACCOUNTS });
+      state.current = { ...state.current, approval: { version_no: 1, content_sha256: "x", approved_at: "2026-11-28T11:00:00Z" } };
+      fetchMock.mockImplementation(router(state));
+      const user = userEvent.setup();
+      render(<DraftStudio />);
+      await openJane(user);
+
+      const picker = screen.getByLabelText("Send from");
+      expect(picker).toHaveValue("");
+      expect(screen.getByRole("option", { name: "Asha Rao <asha.rao@gmail.com>" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: "asha.lab@gmail.com" })).toBeInTheDocument();
+
+      await user.selectOptions(picker, "4");
+
+      expect(await screen.findByText(/sent from asha.lab@gmail.com\. The change cleared your approval/)).toBeVisible();
+      expect(screen.getByLabelText("Send from")).toHaveValue("4");
+      const put = calls().find((call) => call.url.endsWith("/sender"));
+      expect(put?.body).toEqual({ account_id: 4 });
+
+      await user.type(screen.getByLabelText("Message"), " more");
+      expect(screen.getByLabelText("Send from")).toBeDisabled();
+    });
+  });
+});
