@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from research_inter_bridge import batch, db, drafts, email_accounts, ratelimit
+from research_inter_bridge import batch, db, drafts, email_accounts, ratelimit, shortlist
 from research_inter_bridge.api import create_app
 from research_inter_bridge.errors import SendError
 from tests.test_api_drafts import _no_network  # noqa: F401 - autouse fixture
@@ -45,6 +45,7 @@ def setup(
         refresh_token="1//r",
         scopes=("https://www.googleapis.com/auth/gmail.send",),
     )
+    shortlist.add(connection, user, [shortlist.Target("faculty", f) for f in faculty_ids])
     results = batch.generate(connection, user_id=user, faculty_ids=faculty_ids)
     return user, faculty_ids, [r.draft_id for r in results if r.draft_id is not None]
 
@@ -59,15 +60,20 @@ def versions(
 def test_generate_is_per_item_bounded_and_deduplicated(
     connection: sqlite3.Connection, tmp_path: Path
 ) -> None:
-    faculty_ids = professors(connection, 2)
+    faculty_ids = professors(connection, 3)
     user = student(connection, tmp_path)
+    shortlist.add(connection, user, [shortlist.Target("faculty", f) for f in faculty_ids[:2]])
 
     results = batch.generate(
         connection, user_id=user, faculty_ids=[*faculty_ids, faculty_ids[0], 99999]
     )
 
-    assert [r.ok for r in results] == [True, True, False]
-    assert results[2].code == "faculty_missing"
+    assert [(r.ok, r.code) for r in results] == [
+        (True, None),
+        (True, None),
+        (False, "not_shortlisted"),
+        (False, "not_shortlisted"),
+    ]
     with pytest.raises(SendError) as excinfo:
         batch.generate(connection, user_id=user, faculty_ids=list(range(1, 27)))
     assert excinfo.value.code == "batch_too_large"
@@ -143,6 +149,9 @@ def test_approve_is_per_item_exact_and_idempotent(
 
     foreign = batch.approve(connection, settings(tmp_path), user_id=other, items=[pairs[0]])
     assert (foreign[0].ok, foreign[0].code) == (False, "draft_missing")
+    with pytest.raises(SendError) as excinfo:
+        batch.approve(connection, settings(tmp_path), user_id=user, items=[pairs[0], pairs[0]])
+    assert excinfo.value.code == "batch_duplicate_item"
 
 
 def test_the_dry_run_predicts_plan_and_university_limits_and_writes_nothing(
@@ -217,6 +226,10 @@ def test_batch_routes_and_the_batch_rate_limit(
         faculty_ids = professors(connection, 2)
     with TestClient(create_app(config)) as client:
         api_drafts.student(client)
+        shortlisted = client.post(
+            "/api/shortlist", json={"items": [{"type": "faculty", "id": f} for f in faculty_ids]}
+        )
+        assert shortlisted.status_code == 200, shortlisted.text
         generated = client.post("/api/batch/generate", json={"faculty_ids": faculty_ids})
         assert generated.status_code == 200, generated.text
         ids = [item["draft_id"] for item in generated.json()["items"]]

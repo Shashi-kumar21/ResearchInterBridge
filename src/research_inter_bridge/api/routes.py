@@ -240,6 +240,7 @@ SEND_STATUS_CODES: dict[str, int] = {
     "suppression_permanent": status.HTTP_409_CONFLICT,
     "batch_empty": status.HTTP_400_BAD_REQUEST,
     "batch_too_large": status.HTTP_400_BAD_REQUEST,
+    "batch_duplicate_item": status.HTTP_400_BAD_REQUEST,
     "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
     "invalid_timezone": status.HTTP_400_BAD_REQUEST,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,

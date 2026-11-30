@@ -1,6 +1,7 @@
 """Batch review and approval (task.md §3.9, ADR-030).
 
-* **Generate:** at most :data:`MAX_BATCH` shortlisted professors per call. Each
+* **Generate:** at most :data:`MAX_BATCH` professors per call, each of whom
+  must be on the student's shortlist (``not_shortlisted`` otherwise). Each
   draft is built from the shared cache (no network); one failure doesn't stop
   the rest.
 * **Review:** one batched read of current versions and approvals, one batched
@@ -40,6 +41,7 @@ from . import (
     send_timing,
     sendpolicy,
     sends,
+    shortlist,
     suppression,
 )
 from . import timezones as tz
@@ -107,7 +109,22 @@ def generate(
     connection: sqlite3.Connection, *, user_id: int, faculty_ids: Sequence[int]
 ) -> tuple[ItemResult, ...]:
     results: list[ItemResult] = []
+    shortlisted = {
+        target
+        for target, status in shortlist.statuses(connection, user_id, "faculty").items()
+        if status == "shortlisted"
+    }
     for faculty_id in _bounded(faculty_ids):
+        if faculty_id not in shortlisted:
+            results.append(
+                ItemResult(
+                    id=faculty_id,
+                    ok=False,
+                    code="not_shortlisted",
+                    message="shortlist this professor first.",
+                )
+            )
+            continue
         try:
             draft = drafts.generate(connection, user_id=user_id, faculty_id=faculty_id)
         except ResearchInterBridgeError as exc:
@@ -214,6 +231,8 @@ def approve(
 ) -> tuple[ItemResult, ...]:
     """Approve each listed ``(draft_id, version_no)``; never anything else."""
 
+    if len({draft_id for draft_id, _ in items}) != len(items):
+        raise SendError("each draft may appear only once in a batch.", code="batch_duplicate_item")
     pairs = dict(items)
     ids = _bounded(list(pairs))
     batch_id = secrets.token_hex(8)
