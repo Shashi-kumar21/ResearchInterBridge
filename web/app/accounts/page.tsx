@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 
 import { AccountsManager } from "@/components/accounts-manager";
 import { SiteHeader } from "@/components/site-header";
+import { SuppressionManager } from "@/components/suppression-manager";
 
 export const metadata: Metadata = {
   title: "Email accounts",
@@ -24,6 +25,7 @@ export default function AccountsPage() {
           <p className="alert">This page needs JavaScript to load your accounts through the API.</p>
         </noscript>
         <AccountsManager />
+        <SuppressionManager />
       </main>
     </>
   );

@@ -79,13 +79,14 @@ export const UNKNOWN_OUTCOME =
   "This email may already have been sent. Check your Gmail Sent folder before sending it again.";
 
 /** The status line for a send, given the current time (for the countdown). */
-export function describeSend(send: SendRecord, nowMs: number): string {
+export function describeSend(send: SendRecord, nowMs: number, zone?: string | null): string {
   switch (send.status) {
     case "queued": {
       const left = secondsUntil(send.send_after, nowMs);
       const held = send.hold_reason ? HOLDS[send.hold_reason] : undefined;
       if (held) {
-        return `Held until ${formatClock(new Date(send.send_after))} (your time): ${held} You can still cancel.`;
+        const until = zone ? bothZones(send.send_after, zone) : `${formatZoned(send.send_after)} your time`;
+        return `Held until ${until}: ${held} You can still cancel.`;
       }
       if (send.attempts > 0) {
         return `Gmail was busy. Retrying automatically in ${left} s. You can still undo.`;

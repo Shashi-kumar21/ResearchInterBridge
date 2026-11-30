@@ -13,6 +13,7 @@ import {
   confirmDraftTimezone,
   getDraftTiming,
   listDraftSends,
+  resumeSend,
   sendDraft,
   undoSend,
   type SendList,
@@ -219,7 +220,7 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
         ? latest.attempts > 0
           ? "Gmail was busy; it will retry automatically. You can still undo."
           : "Queued. It will be sent after the 60-second undo window. You can still undo."
-        : describeSend(latest, now);
+        : describeSend(latest, now, zone);
 
   return (
     <section className="send-panel" aria-labelledby="send-title">
@@ -252,6 +253,17 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
           >
             {scheduled ? "Cancel scheduled send" : "Undo"}
           </button>
+        </div>
+      ) : null}
+      {latest?.status === "paused" ? (
+        <div className="button-row">
+          <button type="button" className="button" disabled={busy} onClick={() => act(() => resumeSend(latest.id))}>
+            Resume
+          </button>
+          <button type="button" className="button button-quiet" disabled={busy} onClick={() => act(() => undoSend(latest.id))}>
+            Cancel
+          </button>
+          <a href="/accounts">Reconnect or manage accounts</a>
         </div>
       ) : null}
       {stuck ? (
