@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
+from datetime import UTC
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, Path, Query, Request, Response, UploadFile, status
@@ -24,6 +25,7 @@ from .. import (
     profiles,
     ratelimit,
     recommendations,
+    send_timing,
     sends,
 )
 from .. import cv as cv_service
@@ -120,6 +122,7 @@ from .schemas import (
     SendListOut,
     SendOut,
     SendRequest,
+    SendTimingOut,
     SessionOut,
     ShortlistChangeOut,
     ShortlistChangeRequest,
@@ -127,6 +130,7 @@ from .schemas import (
     ShortlistListOut,
     ShortlistTarget,
     SnapshotOut,
+    TimezoneRequest,
 )
 
 router = APIRouter(prefix="/api")
@@ -213,6 +217,9 @@ SEND_STATUS_CODES: dict[str, int] = {
     "send_already_undone": status.HTTP_409_CONFLICT,
     "too_late": status.HTTP_409_CONFLICT,
     "send_not_paused": status.HTTP_409_CONFLICT,
+    "send_timezone_needed": status.HTTP_409_CONFLICT,
+    "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
+    "invalid_timezone": status.HTTP_400_BAD_REQUEST,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
     "send_limit_global": status.HTTP_429_TOO_MANY_REQUESTS,
 }
@@ -1937,11 +1944,19 @@ def send_email_draft(
         raise email_accounts.EmailAccountError(
             "Gmail sending is turned off on this server.", code="gmail_disabled"
         )
+    send_at = (
+        send_timing.recommended_send_at(
+            connection, settings, user_id=account.user_id, draft_id=draft_id
+        )
+        if payload.when == "recommended"
+        else None
+    )
     send = sends.queue(
         connection,
         user_id=account.user_id,
         draft_id=draft_id,
         confirm_resend=payload.confirm_resend,
+        send_at=send_at,
         limits=plans.limits_for(connection, settings, user_id=account.user_id, promote=True),
     )
     return _send_out(send)
@@ -1993,3 +2008,53 @@ def resume_send(
 
     _check_send_budget(connection, account.user_id)
     return _send_out(sends.resume(connection, user_id=account.user_id, send_id=send_id))
+
+
+def _timing_out(advice: send_timing.Timing) -> SendTimingOut:
+    return SendTimingOut(
+        zone=advice.zone,
+        zone_source=advice.zone_source,  # type: ignore[arg-type]
+        country_code=advice.country_code,
+        zone_options=list(advice.zone_options) if advice.zone_source != "country" else [],
+        recipient_now=None if advice.recipient_now is None else advice.recipient_now.isoformat(),
+        advice_now=list(advice.advice_now),
+        recommended_at=None
+        if advice.recommended_at is None
+        else advice.recommended_at.astimezone(UTC).isoformat(),
+        recommended_reasons=list(advice.recommended_reasons),
+    )
+
+
+@router.get("/drafts/{draft_id}/timing", response_model=SendTimingOut, tags=["sending"])
+def draft_send_timing(
+    draft_id: Annotated[int, Path(ge=1)],
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+    response: Response,
+) -> SendTimingOut:
+    """The professor's local time, why now may not be ideal, and the recommended slot."""
+
+    response.headers["Cache-Control"] = "no-store"
+    return _timing_out(
+        send_timing.timing(connection, settings, user_id=account.user_id, draft_id=draft_id)
+    )
+
+
+@router.put("/drafts/{draft_id}/timezone", response_model=SendTimingOut, tags=["sending"])
+def confirm_draft_timezone(
+    draft_id: Annotated[int, Path(ge=1)],
+    payload: TimezoneRequest,
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+) -> SendTimingOut:
+    """Store the professor's university timezone (multi-zone countries), once per university."""
+
+    _check_send_budget(connection, account.user_id)
+    send_timing.confirm_zone(
+        connection, user_id=account.user_id, draft_id=draft_id, zone=payload.zone
+    )
+    return _timing_out(
+        send_timing.timing(connection, settings, user_id=account.user_id, draft_id=draft_id)
+    )

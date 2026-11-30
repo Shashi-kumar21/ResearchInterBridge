@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -54,7 +55,9 @@ from . import (
     mime,
     plans,
     profiles,
+    schedule,
     sendpolicy,
+    timezones,
 )
 from . import faculty as faculty_service
 from .config import Settings
@@ -120,9 +123,44 @@ def due_ids(connection: sqlite3.Connection, *, now: datetime) -> list[int]:
 
 
 def university_zone(connection: sqlite3.Connection, row: sqlite3.Row) -> tzinfo:
-    """The university's timezone for the per-university day. UTC until 10h adds timezones."""
+    """The university's zone (confirmed or country default), else UTC for the day count."""
 
-    return UTC
+    zone = timezones.zone_for(
+        connection,
+        user_id=int(row["user_id"]),
+        university_key=row["university_key"],
+        country=row["recipient_country"],
+    )
+    return zone if zone is not None else UTC
+
+
+def _release(
+    connection: sqlite3.Connection, row: sqlite3.Row, settings: Settings | None
+) -> Callable[[datetime], datetime] | None:
+    """Day-level holds release at the recipient's next recommended slot, if the zone is known."""
+
+    zone = timezones.zone_for(
+        connection,
+        user_id=int(row["user_id"]),
+        university_key=row["university_key"],
+        country=row["recipient_country"],
+    )
+    if zone is None:
+        return None
+    code = timezones.country_code(row["recipient_country"])
+    closures = schedule.load_closures(settings.closures_file if settings else None)
+
+    def release(moment: datetime) -> datetime:
+        return schedule.recommend(
+            moment,
+            zone,
+            country_code=code,
+            university=row["university_key"],
+            closures=closures,
+            seasonal=False,
+        ).at
+
+    return release
 
 
 def claim(
@@ -158,6 +196,7 @@ def claim(
             plan_cap=limits.user_daily if limits else DEFAULT_PLAN_CAP,
             global_cap=limits.global_daily if limits else None,
             university_zone=university_zone(connection, row),
+            release=_release(connection, row, settings),
         )
         if hold is not None:
             connection.execute(

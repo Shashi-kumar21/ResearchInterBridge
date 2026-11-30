@@ -1090,12 +1090,40 @@ export interface SendList {
   };
 }
 
-/** Queue the approved version; it is sent after a 60-second undo window. */
-export function sendDraft(draftId: number, confirmResend = false): Promise<SendRecord> {
+/**
+ * Queue the approved version: `now` sends after the 60-second undo window,
+ * `recommended` at the professor's next recommended slot (cancellable until then).
+ */
+export function sendDraft(
+  draftId: number,
+  confirmResend = false,
+  when: "now" | "recommended" = "now",
+): Promise<SendRecord> {
   return request<SendRecord>(`/api/drafts/${draftId}/send`, {
     method: "POST",
-    body: { confirm_resend: confirmResend },
+    body: { confirm_resend: confirmResend, when },
   });
+}
+
+/** Advice only: the professor's local time and the recommended slot (Phase 10h). */
+export interface SendTiming {
+  readonly zone: string | null;
+  readonly zone_source: "confirmed" | "country" | null;
+  readonly country_code: string | null;
+  readonly zone_options: readonly string[];
+  readonly recipient_now: string | null;
+  readonly advice_now: readonly string[];
+  readonly recommended_at: string | null;
+  readonly recommended_reasons: readonly string[];
+}
+
+export function getDraftTiming(draftId: number): Promise<SendTiming> {
+  return request<SendTiming>(`/api/drafts/${draftId}/timing`);
+}
+
+/** Store the professor's university timezone once (multi-zone countries). */
+export function confirmDraftTimezone(draftId: number, zone: string): Promise<SendTiming> {
+  return request<SendTiming>(`/api/drafts/${draftId}/timezone`, { method: "PUT", body: { zone } });
 }
 
 export function listDraftSends(draftId: number): Promise<SendList> {

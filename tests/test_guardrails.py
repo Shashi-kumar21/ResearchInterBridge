@@ -412,7 +412,8 @@ def test_the_plan_cap_is_enforced_again_at_claim(
 
     row = connection.execute("SELECT * FROM email_sends WHERE id = ?", (send.id,)).fetchone()
     assert row["hold_reason"] == "plan_daily_cap"
-    assert datetime.fromisoformat(row["send_after"]) == datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    # Released at the professor's next working-hours slot: 09:00 Berlin (QA nit on #67).
+    assert datetime.fromisoformat(row["send_after"]) == datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
 
 
 def test_the_global_cap_is_enforced_again_at_claim(

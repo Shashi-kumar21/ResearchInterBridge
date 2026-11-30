@@ -46,6 +46,7 @@ from . import (
     result_reuse,
     sends,
     shortlist,
+    timezones,
 )
 from .errors import AuthError, ConsentError
 from .logging import get_logger
@@ -646,6 +647,7 @@ def export_account_data(connection: sqlite3.Connection, user_id: int) -> dict[st
         "email_accounts": email_accounts.export_payload(connection, user_id),
         "email_sends": sends.export_payload(connection, user_id),
         "send_plan": plans.export_payload(connection, user_id),
+        "university_timezones": timezones.export_payload(connection, user_id),
     }
 
 

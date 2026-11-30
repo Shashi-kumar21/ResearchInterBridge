@@ -947,6 +947,26 @@ MIGRATIONS: tuple[Migration, ...] = (
             "WHERE claimed_at IS NOT NULL",
         ),
     ),
+    Migration(
+        version=25,
+        name="university_timezones",
+        statements=(
+            # ADR-029. The student's one-time choice of zone for a university in
+            # a multi-zone country. Per user; exported; cascades on deletion.
+            """
+            CREATE TABLE IF NOT EXISTS university_timezones (
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                university_key TEXT NOT NULL,
+                zone TEXT NOT NULL,
+                confirmed_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, university_key)
+            )
+            """,
+            # The recipient's country, stored at queue time so the worker can
+            # resolve the university's zone without re-reading the draft.
+            "ALTER TABLE email_sends ADD COLUMN recipient_country TEXT",
+        ),
+    ),
 )
 
 
