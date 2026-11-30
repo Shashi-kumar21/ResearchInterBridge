@@ -90,6 +90,10 @@ DRAFT_RULE = RateLimitRule(name="draft.write", limit=120, window_seconds=300)
 OAUTH_RULE = RateLimitRule(name="gmail.oauth", limit=20, window_seconds=600)
 
 
+#: Send and undo requests per account. The send caps (ADR-028) are separate.
+SEND_RULE = RateLimitRule(name="email.send", limit=30, window_seconds=600)
+
+
 def user_subject(user_id: int) -> str:
     """The rate-limit client key for a signed-in account."""
 

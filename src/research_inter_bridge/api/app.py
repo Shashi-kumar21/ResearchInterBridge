@@ -7,6 +7,7 @@ migrations once per process; every request then reuses the migrated schema.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -17,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import db
+from .. import db, send_worker
 from ..config import Settings, load_settings
 from ..errors import (
     AuthError,
@@ -29,6 +30,7 @@ from ..errors import (
     EmailAccountError,
     ProfileError,
     RateLimitError,
+    SendError,
     ShortlistError,
 )
 from ..logging import get_logger
@@ -43,6 +45,7 @@ from .routes import (
     DRAFT_STATUS_CODES,
     EMAIL_ACCOUNT_STATUS_CODES,
     PROFILE_STATUS_CODES,
+    SEND_STATUS_CODES,
     SHORTLIST_STATUS_CODES,
     router,
 )
@@ -111,7 +114,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with db.session(resolved.database_path) as connection:
             version = db.apply_migrations(connection)
         logger.info("api started schema_version=%s", version)
-        yield
+        # The send worker (ADR-028) runs only when Gmail is on. Several
+        # processes may each run one: the atomic claim delivers a row once.
+        stop = asyncio.Event()
+        worker = (
+            asyncio.create_task(send_worker.run_forever(resolved, stop))
+            if resolved.gmail_enabled and resolved.send_worker
+            else None
+        )
+        try:
+            yield
+        finally:
+            stop.set()
+            if worker is not None:
+                try:
+                    await asyncio.wait_for(worker, timeout=45)
+                except TimeoutError:
+                    worker.cancel()
+                    logger.warning("send worker did not stop in time; cancelled")
 
     app = FastAPI(
         title="ResearchInterBridge API",
@@ -217,6 +237,12 @@ def _install_error_handlers(app: FastAPI) -> None:
         # Messages name the lint codes or the field to fix, never draft text.
         status_code = DRAFT_STATUS_CODES.get(exc.code, status.HTTP_400_BAD_REQUEST)
         return error_response(status_code, exc.code, str(exc))
+
+    @app.exception_handler(SendError)
+    async def _send_error(request: Request, exc: SendError) -> JSONResponse:
+        status_code = SEND_STATUS_CODES.get(exc.code, status.HTTP_400_BAD_REQUEST)
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+        return error_response(status_code, exc.code, str(exc), headers=headers)
 
     @app.exception_handler(EmailAccountError)
     async def _email_account_error(request: Request, exc: EmailAccountError) -> JSONResponse:

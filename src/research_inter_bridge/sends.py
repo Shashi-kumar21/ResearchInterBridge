@@ -68,7 +68,7 @@ class Allowance:
     day_left: int
 
 
-def _iso(moment: datetime) -> str:
+def utc_iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="microseconds")
 
 
@@ -90,8 +90,15 @@ def queue(
     user_id: int,
     draft_id: int,
     now: datetime | None = None,
+    confirm_resend: bool = False,
 ) -> Send:
-    """Queue the approved current version; idempotent per approval."""
+    """Queue the approved current version; idempotent per approval.
+
+    If an earlier send of this exact content ended ``unknown`` (it may have
+    reached the professor), queuing is refused with ``send_outcome_unknown``
+    unless the student confirms after checking their Sent folder
+    (QA n1 on #60).
+    """
 
     moment = now or datetime.now(UTC)
     draft = drafts.get_draft(connection, user_id=user_id, draft_id=draft_id)
@@ -127,8 +134,20 @@ def queue(
         ).fetchone()
         if existing is not None:
             return _row_to_send(existing)
+        if not confirm_resend:
+            unknown = connection.execute(
+                "SELECT 1 FROM email_sends WHERE draft_id = ? AND content_sha256 = ? "
+                "AND status = 'unknown'",
+                (draft_id, content),
+            ).fetchone()
+            if unknown is not None:
+                raise SendError(
+                    "an earlier attempt may already have reached the professor; check your "
+                    "Gmail Sent folder, then confirm to send again.",
+                    code="send_outcome_unknown",
+                )
         _check_caps(connection, user_id, moment)
-        stamp = _iso(moment)
+        stamp = utc_iso(moment)
         cursor = connection.execute(
             "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
             "sender_account_id, message_id, status, send_after, created_at, updated_at) "
@@ -140,7 +159,7 @@ def queue(
                 content,
                 sender.id,
                 message_id_for(sender.email),
-                _iso(moment + timedelta(seconds=UNDO_SECONDS)),
+                utc_iso(moment + timedelta(seconds=UNDO_SECONDS)),
                 stamp,
                 stamp,
             ),
@@ -173,7 +192,7 @@ def cancel(
 ) -> Send:
     """Undo a queued send. Fails with ``too_late`` once the worker has claimed it."""
 
-    stamp = _iso(now or datetime.now(UTC))
+    stamp = utc_iso(now or datetime.now(UTC))
     with db.transaction(connection):
         cursor = connection.execute(
             "UPDATE email_sends SET status = 'cancelled', error_code = 'undone', updated_at = ? "
@@ -261,13 +280,13 @@ def _count(connection: sqlite3.Connection, since: datetime, user_id: int | None)
             f"SELECT COUNT(*) FROM email_sends WHERE created_at > ? "  # noqa: S608 - fixed placeholders
             f"AND status IN ({placeholders})"
         )
-        params: tuple[object, ...] = (_iso(since), *COUNTED_STATUSES)
+        params: tuple[object, ...] = (utc_iso(since), *COUNTED_STATUSES)
     else:
         sql = (
             f"SELECT COUNT(*) FROM email_sends WHERE user_id = ? AND created_at > ? "  # noqa: S608
             f"AND status IN ({placeholders})"
         )
-        params = (user_id, _iso(since), *COUNTED_STATUSES)
+        params = (user_id, utc_iso(since), *COUNTED_STATUSES)
     return int(connection.execute(sql, params).fetchone()[0])
 
 
@@ -279,7 +298,7 @@ def _retry_after(
     placeholders = ", ".join("?" for _ in COUNTED_STATUSES)
     where = "user_id = ? AND " if user_id is not None else ""
     params: tuple[object, ...] = ((user_id,) if user_id is not None else ()) + (
-        _iso(moment - window),
+        utc_iso(moment - window),
         *COUNTED_STATUSES,
     )
     oldest = connection.execute(

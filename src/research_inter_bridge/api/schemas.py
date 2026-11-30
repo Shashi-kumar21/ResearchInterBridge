@@ -721,3 +721,38 @@ class EmailAccountListOut(BaseModel):
 
 class OAuthStartOut(BaseModel):
     authorization_url: str
+
+
+# --------------------------------------------------------------------------- #
+# sending (Phase 10, ADR-028)
+# --------------------------------------------------------------------------- #
+
+
+class SendRequest(_StrictModel):
+    """``confirm_resend`` is needed only after an attempt whose outcome is unknown."""
+
+    confirm_resend: bool = False
+
+
+class SendOut(BaseModel):
+    """A send attempt. Ids, status and times only; never the text."""
+
+    id: int
+    draft_id: int
+    version_no: int
+    status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown"]
+    send_after: str
+    attempts: int
+    error_code: str | None
+    created_at: str
+    updated_at: str
+
+
+class SendAllowanceOut(BaseModel):
+    hour_left: int
+    day_left: int
+
+
+class SendListOut(BaseModel):
+    sends: list[SendOut]
+    allowance: SendAllowanceOut

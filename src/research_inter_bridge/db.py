@@ -859,6 +859,16 @@ MIGRATIONS: tuple[Migration, ...] = (
             "WHERE status = 'queued'",
         ),
     ),
+    Migration(
+        version=22,
+        name="email_sends_stale_index",
+        statements=(
+            # ADR-028. The worker's crash-recovery sweep for rows stuck in
+            # 'sending' reads only this small partial index.
+            "CREATE INDEX IF NOT EXISTS idx_email_sends_sending ON email_sends (updated_at) "
+            "WHERE status = 'sending'",
+        ),
+    ),
 )
 
 
