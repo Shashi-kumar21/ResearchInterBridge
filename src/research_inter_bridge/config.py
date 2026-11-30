@@ -38,6 +38,8 @@ _CONTACT_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 #: Implemented LLM providers. ``off`` is the default and makes no call at all.
+#: The documented per-student daily hard limit (ADR-029, task.md §14.3).
+PLAN_HARD_DAILY_MAX = 50
 LLM_PROVIDERS = frozenset({"off", "mock"})
 
 
@@ -116,6 +118,16 @@ class Settings:
     #: Run the in-process send worker (ADR-028). Off only for tests or a
     #: dedicated web-only process.
     send_worker: bool = True
+    #: Daily send caps per plan and for the whole server (ADR-029). Every plan
+    #: is free; no value may exceed ``PLAN_HARD_DAILY_MAX``.
+    plan_free_daily: int = 20
+    plan_established_daily: int = 50
+    send_global_daily: int = 500
+    #: Automatic promotion to Established. Off until bounce, complaint and stop
+    #: detection exist (Phase 11); until then Established is granted by the Owner.
+    plan_auto_promotion: bool = False
+    #: Owner-maintained JSON of university or country closures (advice only).
+    closures_file: Path | None = None
     token_key: str | None = field(default=None, repr=False)
     token_old_keys: tuple[str, ...] = field(default=(), repr=False)
     google_client_id: str | None = None
@@ -158,6 +170,31 @@ class Settings:
             )
         if self.llm_timeout_seconds <= 0:
             raise ConfigError(f"{_setting_name('llm_timeout_seconds')} must be greater than 0.")
+        for name in ("plan_free_daily", "plan_established_daily"):
+            value = getattr(self, name)
+            if not 1 <= value <= PLAN_HARD_DAILY_MAX:
+                raise ConfigError(
+                    f"{_setting_name(name)} must be between 1 and {PLAN_HARD_DAILY_MAX} "
+                    f"(the documented per-student hard limit); got {value}."
+                )
+        if self.plan_free_daily > self.plan_established_daily:
+            raise ConfigError(
+                f"{_setting_name('plan_free_daily')} must not exceed "
+                f"{_setting_name('plan_established_daily')}."
+            )
+        if self.closures_file is not None:
+            from .schedule import validate_closures  # noqa: PLC0415 - avoids an import cycle
+
+            try:
+                validate_closures(self.closures_file)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise ConfigError(
+                    f"{_setting_name('closures_file')} is not a valid closures file: {exc}. "
+                    'Expected a JSON list like [{"start": "2027-08-01", "end": "2027-08-31", '
+                    '"label": "Summer break", "country": "DE"}].'
+                ) from exc
+        if self.send_global_daily < 1:
+            raise ConfigError(f"{_setting_name('send_global_daily')} must be at least 1.")
         if self.gmail_enabled:
             # Refuse to start rather than store a token we could not protect.
             _validate_token_keys(self.token_key, self.token_old_keys)
@@ -223,6 +260,15 @@ class Settings:
             llm_daily_tokens_total=int(_read_float(source, "LLM_DAILY_TOKENS_TOTAL", 200_000)),
             gmail_enabled=_read_bool(source, "GMAIL_ENABLED", False),
             send_worker=_read_bool(source, "SEND_WORKER", True),
+            plan_free_daily=int(_read_float(source, "PLAN_FREE_DAILY", 20)),
+            plan_established_daily=int(_read_float(source, "PLAN_ESTABLISHED_DAILY", 50)),
+            send_global_daily=int(_read_float(source, "SEND_GLOBAL_DAILY", 500)),
+            plan_auto_promotion=_read_bool(source, "PLAN_AUTO_PROMOTION", False),
+            closures_file=(
+                Path(_read_raw(source, "CLOSURES_FILE") or "")
+                if _read_raw(source, "CLOSURES_FILE")
+                else None
+            ),
             token_key=_read_raw(source, "TOKEN_KEY"),
             token_old_keys=_read_list(source, "TOKEN_OLD_KEYS"),
             google_client_id=_read_raw(source, "GOOGLE_CLIENT_ID"),

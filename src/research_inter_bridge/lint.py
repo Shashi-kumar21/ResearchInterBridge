@@ -123,6 +123,8 @@ class LintInput:
     sender_address: str | None = None
     #: When Gmail sending is enabled, a draft must name its sending account.
     require_sender: bool = False
+    #: The recipient is on the suppression list (Phase 10i).
+    recipient_suppressed: bool = False
 
 
 def lint(draft: LintInput) -> tuple[Finding, ...]:
@@ -148,6 +150,12 @@ def lint(draft: LintInput) -> tuple[Finding, ...]:
             "recipient_unverified",
             "This professor has no verified, current email address; the draft cannot be "
             "approved until one is verified on their official page.",
+        )
+    if draft.recipient_suppressed:
+        block(
+            "recipient_suppressed",
+            "This address is on the do-not-contact list (an opt-out, bounce or stop request). "
+            "It can never be emailed again.",
         )
     if draft.require_sender and draft.sender_address is None:
         block("sender_missing", "Choose the connected Gmail account to send this email from.")
