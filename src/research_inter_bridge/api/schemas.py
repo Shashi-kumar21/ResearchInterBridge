@@ -689,9 +689,9 @@ class DraftSummaryOut(BaseModel):
     flag_count: int
     approved: bool
     #: The latest send's status, or None if never sent (Phase 10).
-    send_status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown"] | None = (
-        None
-    )
+    send_status: (
+        Literal["queued", "sending", "sent", "failed", "cancelled", "unknown", "paused"] | None
+    ) = None
     updated_at: str
 
 
@@ -733,9 +733,34 @@ class OAuthStartOut(BaseModel):
 
 
 class SendRequest(_StrictModel):
-    """``confirm_resend`` is needed only after an attempt whose outcome is unknown."""
+    """``confirm_resend`` is needed only after an attempt whose outcome is unknown.
+
+    ``when``: ``now`` (after the 60-second undo window) or ``recommended`` (the
+    recipient's next recommended slot, computed on the server; cancellable for
+    the whole wait).
+    """
 
     confirm_resend: bool = False
+    when: Literal["now", "recommended"] = "now"
+
+
+class TimezoneRequest(_StrictModel):
+    zone: str = Field(min_length=1, max_length=64)
+
+
+class SendTimingOut(BaseModel):
+    """Advice only: the student may always send now."""
+
+    zone: str | None
+    zone_source: Literal["confirmed", "country"] | None
+    country_code: str | None
+    #: Zones to choose from when the country has several (empty otherwise).
+    zone_options: list[str]
+    suggested_zone: str | None = None
+    recipient_now: str | None
+    advice_now: list[str]
+    recommended_at: str | None
+    recommended_reasons: list[str]
 
 
 class SendOut(BaseModel):
@@ -744,16 +769,19 @@ class SendOut(BaseModel):
     id: int
     draft_id: int
     version_no: int
-    status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown"]
+    status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown", "paused"]
     send_after: str
     attempts: int
     error_code: str | None
+    #: Why a due send is waiting: spacing, account_ceiling or university_cap.
+    hold_reason: str | None
     created_at: str
     updated_at: str
 
 
 class SendAllowanceOut(BaseModel):
-    hour_left: int
+    plan: Literal["free", "established"]
+    daily_cap: int
     day_left: int
 
 

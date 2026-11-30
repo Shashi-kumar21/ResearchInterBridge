@@ -21,6 +21,12 @@ Rules enforced here:
   retried, at most :data:`MAX_ATTEMPTS` attempts with backoff. A retry puts
   the row back to ``queued`` with a later ``send_after``, so the next claim
   runs the full re-check again (QA point 6).
+* **Guardrails at claim** (:mod:`sendpolicy`): per-account spacing with
+  jitter, the warm-up ceiling and the 5-per-university cap. A held send moves
+  its ``send_after`` forward with a ``hold_reason`` and costs no attempt.
+* **Pause, don't loop.** A hard provider failure (reconnect needed, operator
+  misconfiguration) pauses the send, and for a reconnect every queued send of
+  that account. The student resumes it after the fix.
 * **Never resend blindly.** ``gmail_outcome_unknown``, an unexpected error
   after the message was handed to Gmail, or a row left in ``sending`` longer
   than :data:`STALE_AFTER` (a crash) all become ``unknown``, never ``failed``
@@ -33,11 +39,26 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 
-from . import cv, cvpdf, db, drafts, email_accounts, gmail_send, lint, mime, profiles
+from . import (
+    cv,
+    cvpdf,
+    db,
+    drafts,
+    email_accounts,
+    gmail_send,
+    lint,
+    mime,
+    plans,
+    profiles,
+    schedule,
+    sendpolicy,
+    timezones,
+)
 from . import faculty as faculty_service
 from .config import Settings
 from .errors import ResearchInterBridgeError, SendError
@@ -55,6 +76,10 @@ POLL_SECONDS = 5.0
 #: Sweep for stale rows every this many polls (about once a minute).
 RECOVER_EVERY = 12
 BATCH = 10
+#: The Free plan cap, used when no settings are passed (tests).
+DEFAULT_PLAN_CAP = 20
+#: Hard failures that pause instead of failing (task.md §14.3).
+PAUSE_CODES = frozenset({"gmail_reauth_needed", "gmail_service_misconfigured"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,21 +122,98 @@ def due_ids(connection: sqlite3.Connection, *, now: datetime) -> list[int]:
     ]
 
 
-def claim(connection: sqlite3.Connection, send_id: int, *, now: datetime) -> sqlite3.Row | None:
-    """Claim one due row; ``None`` if another worker (or an undo) got there first."""
+def university_zone(connection: sqlite3.Connection, row: sqlite3.Row) -> tzinfo:
+    """The university's zone (confirmed or country default), else UTC for the day count."""
+
+    zone = timezones.zone_for(
+        connection,
+        user_id=int(row["user_id"]),
+        university_key=row["university_key"],
+        country=row["recipient_country"],
+    )
+    return zone if zone is not None else UTC
+
+
+def _release(
+    connection: sqlite3.Connection, row: sqlite3.Row, settings: Settings | None
+) -> Callable[[datetime], datetime] | None:
+    """Day-level holds release at the recipient's next recommended slot, if the zone is known."""
+
+    zone = timezones.zone_for(
+        connection,
+        user_id=int(row["user_id"]),
+        university_key=row["university_key"],
+        country=row["recipient_country"],
+    )
+    if zone is None:
+        return None
+    code = timezones.country_code(row["recipient_country"])
+    closures = schedule.load_closures(settings.closures_file if settings else None)
+
+    def release(moment: datetime) -> datetime:
+        return schedule.recommend(
+            moment,
+            zone,
+            country_code=code,
+            university=row["university_key"],
+            closures=closures,
+            seasonal=False,
+        ).at
+
+    return release
+
+
+def claim(
+    connection: sqlite3.Connection,
+    send_id: int,
+    *,
+    now: datetime,
+    settings: Settings | None = None,
+) -> sqlite3.Row | None:
+    """Claim one due row, or ``None`` if it was taken, undone or held.
+
+    The guardrails run in the same transaction as the claim, so two workers
+    can't both pass them. A held row gets a later ``send_after`` and a
+    ``hold_reason``; its ``attempts`` is unchanged (QA point 6).
+    """
 
     with db.transaction(connection):
-        cursor = connection.execute(
-            "UPDATE email_sends SET status = 'sending', attempts = attempts + 1, updated_at = ? "
-            "WHERE id = ? AND status = 'queued' AND send_after <= ?",
-            (_iso(now), send_id, _iso(now)),
-        )
-        if cursor.rowcount == 0:
+        row = connection.execute(
+            "SELECT * FROM email_sends WHERE id = ? AND status = 'queued' AND send_after <= ?",
+            (send_id, _iso(now)),
+        ).fetchone()
+        if row is None:
             return None
-        row: sqlite3.Row = connection.execute(
+        limits = (
+            plans.limits_for(connection, settings, user_id=int(row["user_id"]))
+            if settings is not None
+            else None
+        )
+        hold = sendpolicy.check(
+            connection,
+            row,
+            now=now,
+            plan_cap=limits.user_daily if limits else DEFAULT_PLAN_CAP,
+            global_cap=limits.global_daily if limits else None,
+            university_zone=university_zone(connection, row),
+            release=_release(connection, row, settings),
+        )
+        if hold is not None:
+            connection.execute(
+                "UPDATE email_sends SET send_after = ?, hold_reason = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'queued'",
+                (_iso(hold.until), hold.reason, _iso(now), send_id),
+            )
+            return None
+        connection.execute(
+            "UPDATE email_sends SET status = 'sending', attempts = attempts + 1, "
+            "claimed_at = ?, hold_reason = NULL, updated_at = ? WHERE id = ? AND status = 'queued'",
+            (_iso(now), _iso(now), send_id),
+        )
+        claimed: sqlite3.Row = connection.execute(
             "SELECT * FROM email_sends WHERE id = ?", (send_id,)
         ).fetchone()
-        return row
+        return claimed
 
 
 def recheck(connection: sqlite3.Connection, row: sqlite3.Row, *, now: datetime) -> Prepared:
@@ -210,11 +312,15 @@ def deliver(
     except gmail_send.GmailError as exc:
         if exc.code == "gmail_outcome_unknown":
             return _finish(connection, row, "unknown", exc.code, moment)
+        if exc.code in PAUSE_CODES:
+            return _pause(connection, row, exc.code, moment)
         if exc.retryable and int(row["attempts"]) < MAX_ATTEMPTS:
             return _retry(connection, row, exc.code, moment)
         return _finish(connection, row, "failed", exc.code, moment)
     except SendError as exc:
         # A send-time rule failed before anything reached Gmail.
+        if exc.code == "send_reauth_needed":
+            return _pause(connection, row, exc.code, moment)
         status = "failed" if exc.code.startswith(("mime_", "cv_pdf_")) else "cancelled"
         return _finish(connection, row, status, exc.code, moment)
     except Exception:  # noqa: BLE001 - one bad row must not stop the worker
@@ -247,10 +353,35 @@ def _retry(connection: sqlite3.Connection, row: sqlite3.Row, code: str, moment: 
     with db.transaction(connection):
         connection.execute(
             "UPDATE email_sends SET status = 'queued', send_after = ?, error_code = ?, "
-            "updated_at = ? WHERE id = ? AND status = 'sending'",
+            "hold_reason = NULL, updated_at = ? WHERE id = ? AND status = 'sending'",
             (_iso(moment + delay), code, _iso(moment), int(row["id"])),
         )
     return "queued"
+
+
+def _pause(connection: sqlite3.Connection, row: sqlite3.Row, code: str, moment: datetime) -> str:
+    """Pause this send; for a reconnect, also every queued send from the account."""
+
+    with db.transaction(connection):
+        connection.execute(
+            "UPDATE email_sends SET status = 'paused', error_code = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'sending'",
+            (code, _iso(moment), int(row["id"])),
+        )
+        if code != "gmail_service_misconfigured" and row["sender_account_id"] is not None:
+            connection.execute(
+                "UPDATE email_sends SET status = 'paused', error_code = ?, updated_at = ? "
+                "WHERE sender_account_id = ? AND status = 'queued'",
+                (code, _iso(moment), int(row["sender_account_id"])),
+            )
+        _audit(
+            connection,
+            int(row["user_id"]),
+            int(row["id"]),
+            "email.send_paused",
+            {"draft_id": int(row["draft_id"]), "error_code": code},
+        )
+    return "paused"
 
 
 def _finish(
@@ -310,7 +441,7 @@ def run_once(
 
     claimed = 0
     for send_id in due_ids(connection, now=clock()):
-        row = claim(connection, send_id, now=clock())
+        row = claim(connection, send_id, now=clock(), settings=settings)
         if row is None:
             continue
         claimed += 1
