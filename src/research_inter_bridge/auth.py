@@ -41,6 +41,7 @@ from . import (
     drafts,
     email_accounts,
     llm,
+    plans,
     profiles,
     result_reuse,
     sends,
@@ -644,6 +645,7 @@ def export_account_data(connection: sqlite3.Connection, user_id: int) -> dict[st
         "email_drafts": drafts.export_payload(connection, user_id),
         "email_accounts": email_accounts.export_payload(connection, user_id),
         "email_sends": sends.export_payload(connection, user_id),
+        "send_plan": plans.export_payload(connection, user_id),
     }
 
 

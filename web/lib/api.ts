@@ -1081,7 +1081,11 @@ export interface SendRecord {
 
 export interface SendList {
   readonly sends: readonly SendRecord[];
-  readonly allowance: { readonly hour_left: number; readonly day_left: number };
+  readonly allowance: {
+    readonly plan: "free" | "established";
+    readonly daily_cap: number;
+    readonly day_left: number;
+  };
 }
 
 /** Queue the approved version; it is sent after a 60-second undo window. */

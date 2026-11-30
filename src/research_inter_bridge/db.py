@@ -869,6 +869,22 @@ MIGRATIONS: tuple[Migration, ...] = (
             "WHERE status = 'sending'",
         ),
     ),
+    Migration(
+        version=23,
+        name="user_plans",
+        statements=(
+            # ADR-029. Every plan is free. A missing row means 'free'.
+            # 'owner' = granted by the operator; 'auto' = earned (Phase 11+).
+            """
+            CREATE TABLE IF NOT EXISTS user_plans (
+                user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+                plan TEXT NOT NULL CHECK (plan IN ('free', 'established')),
+                source TEXT NOT NULL CHECK (source IN ('owner', 'auto')),
+                since TEXT NOT NULL
+            )
+            """,
+        ),
+    ),
 )
 
 
