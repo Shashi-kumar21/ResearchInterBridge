@@ -1145,3 +1145,55 @@ deletion; account choice on drafts; the settings screen.
 * 10i: the suppression list.
 * 10j: the web screens.
 
+
+## ADR-030 — Batch review and approval; stop scope; warm-up ceiling
+
+**Status:** accepted 2026-12-01 · **Decided by:** Owner (options and recommendation by Dev; build-in points from QA) · **Spec:** `task.md` §3.9, §14.3
+
+**Options and decisions (Owner, 2026-12-01):**
+
+1. Next work:
+   * (a) batch approval (§3.9), then Phase 11;
+   * (b) Phase 11 first (QA's suggestion).
+
+   **Chosen: (a).**
+2. A professor's explicit "stop / don't contact me":
+   * (a) global for every student, recommended by QA and Dev;
+   * (b) only the student who received it.
+
+   **Chosen: (b), by the Owner.** For traceability: QA recommended global,
+   as the ethical default that protects every student's reputation. Phase 11
+   adds a per-student `stop` reason. The global list keeps `hard_bounce` and
+   `complaint` (and an operator-added `stop`, using the CLI).
+3. Per-account ceiling after warm-up:
+   * (a) the student's plan limit;
+   * (b) at most 20 per account.
+
+   **Chosen: (a).** This is already built in 10g.
+4. After a batch approval:
+   * (a) one click schedules each draft at its professor's recommended time;
+   * (b) send all now;
+   * (c) approve only.
+
+   **Chosen: (a).**
+
+**Rules (`batch.py`, `/api/batch/*`):**
+
+* At most 25 items per call. `BATCH_RULE` allows 10 batch calls per 10
+  minutes per account, on top of the per-send caps.
+* Results are per item and never all-or-nothing. Each item ends in a stated
+  state (approved, queued, or refused with a code).
+* **Review:** one batched query for current versions and approvals, one
+  faculty batch, one account list and one CV list, with no history loads.
+* **Approve:** each `(draft_id, version_no)` goes through `drafts.approve`,
+  giving one approval per draft bound to its exact version, recipient, sender
+  and attachment.
+  * It refuses another student's draft (`draft_missing`), a draft that
+    changed (`draft_changed`), or one with lint blocks.
+  * A repeated call is idempotent.
+  * `batch_id` appears in audit metadata only.
+  * It never approves anything that wasn't listed.
+* **Dry run** (`/api/batch/send/preview`): planned times plus the plan-limit
+  and 5-per-university effects, before anything is written.
+* **Send:** `sends.queue` for each draft (idempotent per approval), at the
+  recommended slot or now.

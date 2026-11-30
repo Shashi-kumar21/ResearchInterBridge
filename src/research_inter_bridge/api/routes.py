@@ -12,6 +12,7 @@ from fastapi.responses import RedirectResponse
 
 from .. import (
     auth,
+    batch,
     consent,
     cv_suggestions,
     discovery,
@@ -55,6 +56,12 @@ from .deps import (
 )
 from .schemas import (
     AccountOut,
+    BatchApproveRequest,
+    BatchGenerateRequest,
+    BatchItemOut,
+    BatchPreviewOut,
+    BatchResultOut,
+    BatchSendRequest,
     ConsentAcceptedOut,
     ConsentCatalogueItemOut,
     ConsentCatalogueOut,
@@ -121,6 +128,8 @@ from .schemas import (
     PublicationOut,
     RegisterRequest,
     ResumeAllOut,
+    ReviewItemOut,
+    ReviewOut,
     SendAllowanceOut,
     SendListOut,
     SendOut,
@@ -229,6 +238,8 @@ SEND_STATUS_CODES: dict[str, int] = {
     "invalid_suppression": status.HTTP_400_BAD_REQUEST,
     "suppression_missing": status.HTTP_404_NOT_FOUND,
     "suppression_permanent": status.HTTP_409_CONFLICT,
+    "batch_empty": status.HTTP_400_BAD_REQUEST,
+    "batch_too_large": status.HTTP_400_BAD_REQUEST,
     "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
     "invalid_timezone": status.HTTP_400_BAD_REQUEST,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
@@ -2148,4 +2159,151 @@ def resume_account_sends(
     _check_send_budget(connection, account.user_id)
     return ResumeAllOut(
         resumed=sends.resume_account(connection, user_id=account.user_id, account_id=account_id)
+    )
+
+
+# --------------------------------------------------------------------------- #
+# batch review and approval (task.md §3.9, ADR-030)
+# --------------------------------------------------------------------------- #
+
+
+def _check_batch_budget(connection: sqlite3.Connection, user_id: int) -> None:
+    ratelimit.check(connection, rule=ratelimit.BATCH_RULE, client=ratelimit.user_subject(user_id))
+
+
+def _items_out(items: Sequence[batch.ItemResult]) -> list[BatchItemOut]:
+    return [
+        BatchItemOut(
+            id=item.id,
+            ok=item.ok,
+            code=item.code,
+            message=item.message,
+            draft_id=item.draft_id,
+            send_id=item.send_id,
+            send_after=item.send_after,
+        )
+        for item in items
+    ]
+
+
+@router.post("/batch/generate", response_model=BatchResultOut, tags=["drafts"])
+def batch_generate_drafts(
+    payload: BatchGenerateRequest, account: CurrentAccount, connection: Connection
+) -> BatchResultOut:
+    """Generate (or regenerate) a draft for each selected professor; results per item."""
+
+    _check_batch_budget(connection, account.user_id)
+    return BatchResultOut(
+        items=_items_out(
+            batch.generate(connection, user_id=account.user_id, faculty_ids=payload.faculty_ids)
+        )
+    )
+
+
+@router.get("/batch/review", response_model=ReviewOut, tags=["drafts"])
+def review_drafts(
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+    response: Response,
+    ids: Annotated[str, Query(min_length=1, max_length=300, pattern=r"^\d+(,\d+)*$")],
+) -> ReviewOut:
+    """The consolidated review: current versions only, batched reads (no history)."""
+
+    response.headers["Cache-Control"] = "no-store"
+    draft_ids = [int(part) for part in ids.split(",")]
+    items = batch.review(connection, settings, user_id=account.user_id, draft_ids=draft_ids)
+    return ReviewOut(
+        items=[
+            ReviewItemOut(
+                draft_id=item.draft_id,
+                version_no=item.version_no,
+                target_id=item.target_id,
+                professor=item.professor,
+                university=item.university,
+                recipient=item.recipient,
+                subject=item.subject,
+                body=item.body,
+                sender_email=item.sender_email,
+                cv_label=item.cv_label,
+                evidence=[DraftEvidenceOut(**e) for e in item.evidence],
+                flags=list(item.flags),
+                lint=[
+                    LintFindingOut(code=f.code, level=f.level, message=f.message) for f in item.lint
+                ],
+                approved=item.approved,
+                zone=item.zone,
+                recommended_at=item.recommended_at,
+                recommended_reasons=list(item.recommended_reasons),
+            )
+            for item in items
+        ]
+    )
+
+
+@router.post("/batch/approve", response_model=BatchResultOut, tags=["drafts"])
+def batch_approve_drafts(
+    payload: BatchApproveRequest,
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+) -> BatchResultOut:
+    """One approval per listed draft at the listed version; never blanket."""
+
+    _check_batch_budget(connection, account.user_id)
+    return BatchResultOut(
+        items=_items_out(
+            batch.approve(
+                connection,
+                settings,
+                user_id=account.user_id,
+                items=[(item.draft_id, item.version_no) for item in payload.items],
+            )
+        )
+    )
+
+
+@router.post("/batch/send/preview", response_model=BatchPreviewOut, tags=["sending"])
+def preview_batch_send(
+    payload: BatchSendRequest,
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+) -> BatchPreviewOut:
+    """A dry run: when each draft would go and what the limits would do. Writes nothing."""
+
+    result = batch.preview(
+        connection,
+        settings,
+        user_id=account.user_id,
+        draft_ids=payload.draft_ids,
+        when=payload.when,
+    )
+    return BatchPreviewOut(items=_items_out(result.items), summary=result.summary)
+
+
+@router.post("/batch/send", response_model=BatchResultOut, tags=["sending"])
+def batch_send_drafts(
+    payload: BatchSendRequest,
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+) -> BatchResultOut:
+    """Queue each approved draft (idempotent per approval); results per item."""
+
+    _check_batch_budget(connection, account.user_id)
+    if not settings.gmail_enabled:
+        raise email_accounts.EmailAccountError(
+            "Gmail sending is turned off on this server.", code="gmail_disabled"
+        )
+    return BatchResultOut(
+        items=_items_out(
+            batch.send(
+                connection,
+                settings,
+                user_id=account.user_id,
+                draft_ids=payload.draft_ids,
+                when=payload.when,
+            )
+        )
     )
