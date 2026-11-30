@@ -1064,7 +1064,7 @@ export function isGoogleAuthorizationUrl(url: string): boolean {
 // sending (Phase 10, ADR-028)
 // --------------------------------------------------------------------------- //
 
-export type SendStatus = "queued" | "sending" | "sent" | "failed" | "cancelled" | "unknown";
+export type SendStatus = "queued" | "sending" | "sent" | "failed" | "cancelled" | "unknown" | "paused";
 
 /** One send attempt. Ids, status and times only; the text stays in the draft. */
 export interface SendRecord {
@@ -1075,25 +1075,66 @@ export interface SendRecord {
   readonly send_after: string;
   readonly attempts: number;
   readonly error_code: string | null;
+  /** Why a due send is waiting: spacing, account_ceiling or university_cap. */
+  readonly hold_reason?: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
 
 export interface SendList {
   readonly sends: readonly SendRecord[];
-  readonly allowance: { readonly hour_left: number; readonly day_left: number };
+  readonly allowance: {
+    readonly plan: "free" | "established";
+    readonly daily_cap: number;
+    readonly day_left: number;
+  };
 }
 
-/** Queue the approved version; it is sent after a 60-second undo window. */
-export function sendDraft(draftId: number, confirmResend = false): Promise<SendRecord> {
+/**
+ * Queue the approved version: `now` sends after the 60-second undo window,
+ * `recommended` at the professor's next recommended slot (cancellable until then).
+ */
+export function sendDraft(
+  draftId: number,
+  confirmResend = false,
+  when: "now" | "recommended" = "now",
+): Promise<SendRecord> {
   return request<SendRecord>(`/api/drafts/${draftId}/send`, {
     method: "POST",
-    body: { confirm_resend: confirmResend },
+    body: { confirm_resend: confirmResend, when },
   });
+}
+
+/** Advice only: the professor's local time and the recommended slot (Phase 10h). */
+export interface SendTiming {
+  readonly zone: string | null;
+  readonly zone_source: "confirmed" | "country" | null;
+  readonly country_code: string | null;
+  readonly zone_options: readonly string[];
+  /** Pre-selected in the picker (capital's zone), still confirmed by the student. */
+  readonly suggested_zone?: string | null;
+  readonly recipient_now: string | null;
+  readonly advice_now: readonly string[];
+  readonly recommended_at: string | null;
+  readonly recommended_reasons: readonly string[];
+}
+
+export function getDraftTiming(draftId: number): Promise<SendTiming> {
+  return request<SendTiming>(`/api/drafts/${draftId}/timing`);
+}
+
+/** Store the professor's university timezone once (multi-zone countries). */
+export function confirmDraftTimezone(draftId: number, zone: string): Promise<SendTiming> {
+  return request<SendTiming>(`/api/drafts/${draftId}/timezone`, { method: "PUT", body: { zone } });
 }
 
 export function listDraftSends(draftId: number): Promise<SendList> {
   return request<SendList>(`/api/drafts/${draftId}/sends`);
+}
+
+/** Re-queue a paused send after the account is reconnected. */
+export function resumeSend(sendId: number): Promise<SendRecord> {
+  return request<SendRecord>(`/api/sends/${sendId}/resume`, { method: "POST" });
 }
 
 export function undoSend(sendId: number): Promise<SendRecord> {

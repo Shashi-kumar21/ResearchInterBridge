@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
+from datetime import UTC
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, Path, Query, Request, Response, UploadFile, status
@@ -20,10 +21,13 @@ from .. import (
     gmail_oauth,
     matching,
     parsing,
+    plans,
     profiles,
     ratelimit,
     recommendations,
+    send_timing,
     sends,
+    suppression,
 )
 from .. import cv as cv_service
 from .. import drafts as drafts_service
@@ -119,6 +123,7 @@ from .schemas import (
     SendListOut,
     SendOut,
     SendRequest,
+    SendTimingOut,
     SessionOut,
     ShortlistChangeOut,
     ShortlistChangeRequest,
@@ -126,6 +131,10 @@ from .schemas import (
     ShortlistListOut,
     ShortlistTarget,
     SnapshotOut,
+    SuppressionListOut,
+    SuppressionOut,
+    SuppressionRequest,
+    TimezoneRequest,
 )
 
 router = APIRouter(prefix="/api")
@@ -211,7 +220,12 @@ SEND_STATUS_CODES: dict[str, int] = {
     "send_outcome_unknown": status.HTTP_409_CONFLICT,
     "send_already_undone": status.HTTP_409_CONFLICT,
     "too_late": status.HTTP_409_CONFLICT,
-    "send_limit_hour": status.HTTP_429_TOO_MANY_REQUESTS,
+    "send_not_paused": status.HTTP_409_CONFLICT,
+    "send_timezone_needed": status.HTTP_409_CONFLICT,
+    "recipient_suppressed": status.HTTP_409_CONFLICT,
+    "invalid_suppression": status.HTTP_400_BAD_REQUEST,
+    "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
+    "invalid_timezone": status.HTTP_400_BAD_REQUEST,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
     "send_limit_global": status.HTTP_429_TOO_MANY_REQUESTS,
 }
@@ -1906,6 +1920,7 @@ def _send_out(send: sends.Send) -> SendOut:
         send_after=send.send_after,
         attempts=send.attempts,
         error_code=send.error_code,
+        hold_reason=send.hold_reason,
         created_at=send.created_at,
         updated_at=send.updated_at,
     )
@@ -1935,11 +1950,20 @@ def send_email_draft(
         raise email_accounts.EmailAccountError(
             "Gmail sending is turned off on this server.", code="gmail_disabled"
         )
+    send_at = (
+        send_timing.recommended_send_at(
+            connection, settings, user_id=account.user_id, draft_id=draft_id
+        )
+        if payload.when == "recommended"
+        else None
+    )
     send = sends.queue(
         connection,
         user_id=account.user_id,
         draft_id=draft_id,
         confirm_resend=payload.confirm_resend,
+        send_at=send_at,
+        limits=plans.limits_for(connection, settings, user_id=account.user_id, promote=True),
     )
     return _send_out(send)
 
@@ -1949,17 +1973,26 @@ def list_draft_sends(
     draft_id: Annotated[int, Path(ge=1)],
     account: CurrentAccount,
     connection: Connection,
+    settings: SettingsDep,
     response: Response,
 ) -> SendListOut:
     response.headers["Cache-Control"] = "no-store"
     drafts_service.get_draft(connection, user_id=account.user_id, draft_id=draft_id)
-    left = sends.allowance(connection, user_id=account.user_id)
+    left = sends.allowance(
+        connection,
+        user_id=account.user_id,
+        limits=plans.limits_for(connection, settings, user_id=account.user_id),
+    )
     return SendListOut(
         sends=[
             _send_out(item)
             for item in sends.for_draft(connection, user_id=account.user_id, draft_id=draft_id)
         ],
-        allowance=SendAllowanceOut(hour_left=left.hour_left, day_left=left.day_left),
+        allowance=SendAllowanceOut(
+            plan=left.plan,  # type: ignore[arg-type]
+            daily_cap=left.daily_cap,
+            day_left=left.day_left,
+        ),
     )
 
 
@@ -1971,3 +2004,93 @@ def undo_send(
 
     _check_send_budget(connection, account.user_id)
     return _send_out(sends.cancel(connection, user_id=account.user_id, send_id=send_id))
+
+
+@router.post("/sends/{send_id}/resume", response_model=SendOut, tags=["sending"])
+def resume_send(
+    send_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> SendOut:
+    """Re-queue a paused send (after reconnecting), with a fresh undo window."""
+
+    _check_send_budget(connection, account.user_id)
+    return _send_out(sends.resume(connection, user_id=account.user_id, send_id=send_id))
+
+
+def _timing_out(advice: send_timing.Timing) -> SendTimingOut:
+    return SendTimingOut(
+        zone=advice.zone,
+        zone_source=advice.zone_source,  # type: ignore[arg-type]
+        country_code=advice.country_code,
+        zone_options=list(advice.zone_options) if advice.zone_source != "country" else [],
+        suggested_zone=advice.suggested_zone,
+        recipient_now=None if advice.recipient_now is None else advice.recipient_now.isoformat(),
+        advice_now=list(advice.advice_now),
+        recommended_at=None
+        if advice.recommended_at is None
+        else advice.recommended_at.astimezone(UTC).isoformat(),
+        recommended_reasons=list(advice.recommended_reasons),
+    )
+
+
+@router.get("/drafts/{draft_id}/timing", response_model=SendTimingOut, tags=["sending"])
+def draft_send_timing(
+    draft_id: Annotated[int, Path(ge=1)],
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+    response: Response,
+) -> SendTimingOut:
+    """The professor's local time, why now may not be ideal, and the recommended slot."""
+
+    response.headers["Cache-Control"] = "no-store"
+    return _timing_out(
+        send_timing.timing(connection, settings, user_id=account.user_id, draft_id=draft_id)
+    )
+
+
+@router.put("/drafts/{draft_id}/timezone", response_model=SendTimingOut, tags=["sending"])
+def confirm_draft_timezone(
+    draft_id: Annotated[int, Path(ge=1)],
+    payload: TimezoneRequest,
+    account: CurrentAccount,
+    connection: Connection,
+    settings: SettingsDep,
+) -> SendTimingOut:
+    """Store the professor's university timezone (multi-zone countries), once per university."""
+
+    _check_send_budget(connection, account.user_id)
+    send_timing.confirm_zone(
+        connection, user_id=account.user_id, draft_id=draft_id, zone=payload.zone
+    )
+    return _timing_out(
+        send_timing.timing(connection, settings, user_id=account.user_id, draft_id=draft_id)
+    )
+
+
+@router.get("/suppressions", response_model=SuppressionListOut, tags=["sending"])
+def list_suppressions(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> SuppressionListOut:
+    response.headers["Cache-Control"] = "no-store"
+    return SuppressionListOut(
+        entries=[
+            SuppressionOut(address=e.address, reason=e.reason, created_at=e.created_at)  # type: ignore[arg-type]
+            for e in suppression.entries(connection, user_id=account.user_id)
+        ]
+    )
+
+
+@router.post(
+    "/suppressions",
+    response_model=SuppressionOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["sending"],
+)
+def add_suppression(
+    payload: SuppressionRequest, account: CurrentAccount, connection: Connection
+) -> SuppressionOut:
+    """Never email this address again from this account. Permanent by design."""
+
+    _check_send_budget(connection, account.user_id)
+    entry = suppression.add(connection, user_id=account.user_id, address=payload.address)
+    return SuppressionOut(address=entry.address, reason=entry.reason, created_at=entry.created_at)  # type: ignore[arg-type]
