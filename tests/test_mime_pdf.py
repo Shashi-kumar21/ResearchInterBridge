@@ -256,3 +256,13 @@ def test_empty_or_huge_cvs_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SendError) as excinfo:
         cvpdf.render(sections)
     assert excinfo.value.code == "cv_pdf_too_large"
+
+
+@pytest.mark.parametrize("line", ["量子力学の研究に興味があります", "हिन्दी में शोध अनुभव"])
+def test_fallback_fonts_are_subset_so_other_scripts_stay_small(line: str) -> None:
+    sections = (CvSection(kind="experience", heading="Research", bullets=(line,)),)
+    first = cvpdf.render(sections)
+
+    assert len(first) < 200_000  # whole fallback fonts would be ~1.7 MB (QA on #61)
+    assert first == cvpdf.render(sections)
+    assert line in pymupdf.open(stream=first)[0].get_text().replace("\n", "")

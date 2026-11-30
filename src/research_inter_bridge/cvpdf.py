@@ -83,6 +83,8 @@ class _Layout:
         self._flush()
         self.doc.set_metadata({"title": TITLE})
         self.doc.del_xml_metadata()
+        # Embed only the glyphs used: a fallback CJK font is ~1.7 MB whole.
+        self.doc.subset_fonts()
         data = self.doc.tobytes(garbage=4, deflate=True, no_new_id=True)
         self.doc.close()
         return data
