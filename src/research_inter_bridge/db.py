@@ -967,6 +967,30 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE email_sends ADD COLUMN recipient_country TEXT",
         ),
     ),
+    Migration(
+        version=26,
+        name="suppression_lists",
+        statements=(
+            # task.md §14.3, Phase 10i. Per-student entries (exported, cascade).
+            """
+            CREATE TABLE IF NOT EXISTS suppressed_addresses (
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                address TEXT NOT NULL CHECK (address = lower(trim(address))),
+                reason TEXT NOT NULL CHECK (reason IN ('opt_out', 'rejection', 'not_interested')),
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, address)
+            )
+            """,
+            # Global entries hold no student id by design.
+            """
+            CREATE TABLE IF NOT EXISTS global_suppressions (
+                address TEXT PRIMARY KEY CHECK (address = lower(trim(address))),
+                reason TEXT NOT NULL CHECK (reason IN ('hard_bounce', 'complaint', 'stop')),
+                created_at TEXT NOT NULL
+            )
+            """,
+        ),
+    ),
 )
 
 

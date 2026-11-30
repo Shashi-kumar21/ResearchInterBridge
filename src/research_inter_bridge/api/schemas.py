@@ -788,3 +788,21 @@ class SendAllowanceOut(BaseModel):
 class SendListOut(BaseModel):
     sends: list[SendOut]
     allowance: SendAllowanceOut
+
+
+class SuppressionRequest(_StrictModel):
+    """A manual opt-out: never email this address from this account again."""
+
+    address: str = Field(min_length=3, max_length=254)
+
+
+class SuppressionOut(BaseModel):
+    address: str
+    reason: Literal["opt_out", "rejection", "not_interested"]
+    created_at: str
+
+
+class SuppressionListOut(BaseModel):
+    """Your own list. Global entries (bounces, stop requests) are enforced, not listed."""
+
+    entries: list[SuppressionOut]

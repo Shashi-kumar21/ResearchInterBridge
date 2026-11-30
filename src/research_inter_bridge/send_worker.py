@@ -57,6 +57,7 @@ from . import (
     profiles,
     schedule,
     sendpolicy,
+    suppression,
     timezones,
 )
 from . import faculty as faculty_service
@@ -237,6 +238,7 @@ def recheck(connection: sqlite3.Connection, row: sqlite3.Row, *, now: datetime) 
         raise SendError(
             "the professor's email is no longer verified.", code="draft_recipient_unverified"
         )
+    suppression.require_not_suppressed(connection, user_id=user_id, address=version.recipient)
     if version.sender_account_id is None or row["sender_account_id"] is None:
         raise SendError("the sending account was disconnected.", code="send_sender_missing")
     try:

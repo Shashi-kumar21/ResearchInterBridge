@@ -27,6 +27,7 @@ from .. import (
     recommendations,
     send_timing,
     sends,
+    suppression,
 )
 from .. import cv as cv_service
 from .. import drafts as drafts_service
@@ -130,6 +131,9 @@ from .schemas import (
     ShortlistListOut,
     ShortlistTarget,
     SnapshotOut,
+    SuppressionListOut,
+    SuppressionOut,
+    SuppressionRequest,
     TimezoneRequest,
 )
 
@@ -218,6 +222,8 @@ SEND_STATUS_CODES: dict[str, int] = {
     "too_late": status.HTTP_409_CONFLICT,
     "send_not_paused": status.HTTP_409_CONFLICT,
     "send_timezone_needed": status.HTTP_409_CONFLICT,
+    "recipient_suppressed": status.HTTP_409_CONFLICT,
+    "invalid_suppression": status.HTTP_400_BAD_REQUEST,
     "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
     "invalid_timezone": status.HTTP_400_BAD_REQUEST,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
@@ -2059,3 +2065,32 @@ def confirm_draft_timezone(
     return _timing_out(
         send_timing.timing(connection, settings, user_id=account.user_id, draft_id=draft_id)
     )
+
+
+@router.get("/suppressions", response_model=SuppressionListOut, tags=["sending"])
+def list_suppressions(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> SuppressionListOut:
+    response.headers["Cache-Control"] = "no-store"
+    return SuppressionListOut(
+        entries=[
+            SuppressionOut(address=e.address, reason=e.reason, created_at=e.created_at)  # type: ignore[arg-type]
+            for e in suppression.entries(connection, user_id=account.user_id)
+        ]
+    )
+
+
+@router.post(
+    "/suppressions",
+    response_model=SuppressionOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["sending"],
+)
+def add_suppression(
+    payload: SuppressionRequest, account: CurrentAccount, connection: Connection
+) -> SuppressionOut:
+    """Never email this address again from this account. Permanent by design."""
+
+    _check_send_budget(connection, account.user_id)
+    entry = suppression.add(connection, user_id=account.user_id, address=payload.address)
+    return SuppressionOut(address=entry.address, reason=entry.reason, created_at=entry.created_at)  # type: ignore[arg-type]

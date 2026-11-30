@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
-from . import cv, db, discovery, email_accounts, lint, profiles
+from . import cv, db, discovery, email_accounts, lint, profiles, suppression
 from . import faculty as faculty_service
 from .cv_suggestions import _line_match
 from .errors import CvVersionNotFoundError, DraftError
@@ -765,6 +765,10 @@ def lint_draft(
             sender_name=None if sender is None else sender.display_name,
             sender_address=None if sender is None else sender.email,
             require_sender=require_sender,
+            recipient_suppressed=suppression.reason_for(
+                connection, user_id=user_id, address=version.recipient
+            )
+            is not None,
         )
     )
 
