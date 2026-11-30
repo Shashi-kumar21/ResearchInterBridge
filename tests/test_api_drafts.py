@@ -167,6 +167,7 @@ def test_generate_lint_approve_and_list(client: TestClient, settings: Settings) 
             "recipient": "jane.doe@cs.example.edu",
             "flag_count": 0,
             "approved": True,
+            "send_status": None,
             "updated_at": listing[0]["updated_at"],
         }
     ]

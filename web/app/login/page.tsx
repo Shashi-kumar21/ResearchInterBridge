@@ -28,8 +28,8 @@ export default function LoginPage() {
         </noscript>
         <LoginForm />
         <p className="fine-print">
-          Nothing is sent to a professor from this page or from this site. Outreach needs the Gmail
-          connection and per-draft approval, neither of which exists yet.
+          Nothing is sent to a professor without your approval of the exact email, from your own
+          connected Gmail account.
         </p>
       </main>
     </>

@@ -399,3 +399,36 @@ def test_send_is_refused_when_gmail_is_off(tmp_path: Path) -> None:
 
     assert refused.status_code == 503
     assert refused.json()["error"]["code"] == "gmail_disabled"
+
+
+def test_each_claim_reads_the_clock_again(
+    connection: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QA n1 on #63: later rows in a batch get a fresh stamp, not the batch start."""
+
+    start = datetime.now(UTC)
+    _, _, send = queued(connection, tmp_path, start - LATER)
+    stamps = iter([start, start + timedelta(minutes=3), start + timedelta(minutes=3)])
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:  # type: ignore[override]
+            return next(stamps)
+
+    monkeypatch.setattr(send_worker, "datetime", Clock)
+    send_worker.run_once(connection, settings(tmp_path), call=FakeGoogle())
+
+    row = connection.execute(
+        "SELECT updated_at FROM email_sends WHERE id = ?", (send.id,)
+    ).fetchone()
+    assert datetime.fromisoformat(row[0]) == start + timedelta(minutes=3)
+
+
+def test_the_draft_list_carries_the_latest_send_status(api: tuple[TestClient, int]) -> None:
+    client, draft_id = api
+    assert client.get("/api/drafts").json()["drafts"][0]["send_status"] is None
+
+    send_id = client.post(f"/api/drafts/{draft_id}/send", json={}).json()["id"]
+    assert client.get("/api/drafts").json()["drafts"][0]["send_status"] == "queued"
+    client.delete(f"/api/sends/{send_id}")
+    assert client.get("/api/drafts").json()["drafts"][0]["send_status"] == "cancelled"

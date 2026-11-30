@@ -297,16 +297,24 @@ def run_once(
     now: datetime | None = None,
     call: gmail_send.HttpCall | None = None,
 ) -> int:
-    """Claim and deliver every due row; returns how many were claimed."""
+    """Claim and deliver every due row; returns how many were claimed.
 
-    moment = now or datetime.now(UTC)
+    The clock is read again for each claim and each delivery (QA n1 on #63):
+    a stale stamp on a row that is really sending could let another process's
+    :func:`recover_stale` mark it ``unknown``, and would skew the Date header.
+    ``now`` pins the clock for tests.
+    """
+
+    def clock() -> datetime:
+        return now or datetime.now(UTC)
+
     claimed = 0
-    for send_id in due_ids(connection, now=moment):
-        row = claim(connection, send_id, now=moment)
+    for send_id in due_ids(connection, now=clock()):
+        row = claim(connection, send_id, now=clock())
         if row is None:
             continue
         claimed += 1
-        deliver(connection, settings, row, now=moment, call=call)
+        deliver(connection, settings, row, now=clock(), call=call)
     return claimed
 
 

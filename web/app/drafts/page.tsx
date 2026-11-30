@@ -6,7 +6,7 @@ import { SiteHeader } from "@/components/site-header";
 export const metadata: Metadata = {
   title: "Email drafts",
   description:
-    "One draft per shortlisted professor, built from verified facts, checked for deliverability and approved by you, exactly as written. Nothing is sent from here.",
+    "One draft per shortlisted professor, built from verified facts, checked for deliverability and approved by you, exactly as written, then sent from your Gmail with a 60-second undo.",
 };
 
 export default function DraftsPage() {
@@ -19,7 +19,8 @@ export default function DraftsPage() {
         <p className="page-lead">
           Each draft starts from verified facts only: the professor&apos;s paper or topic, your
           confirmed profile and your own CV lines. Edit freely, fix anything the checks flag, then
-          approve the exact version. Any later change clears the approval. Nothing is sent yet.
+          approve the exact version. Any later change clears the approval. Then send it from your
+          connected Gmail; you have 60 seconds to undo.
         </p>
         <noscript>
           <p className="alert">This page needs JavaScript to load your drafts through the API.</p>

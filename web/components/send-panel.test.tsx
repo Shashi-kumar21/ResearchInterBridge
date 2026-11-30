@@ -1,0 +1,278 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { describeSend, describeSendError, formatClock } from "@/lib/send-copy";
+import { ApiError, type SendRecord } from "@/lib/api";
+
+import { SendPanel } from "./send-panel";
+
+const fetchMock = vi.fn();
+const NOW = new Date("2026-11-29T12:00:00Z").getTime();
+
+function record(overrides: Partial<SendRecord> = {}): SendRecord {
+  return {
+    id: 9,
+    draft_id: 5,
+    version_no: 2,
+    status: "queued",
+    send_after: new Date(NOW + 60_000).toISOString(),
+    attempts: 0,
+    error_code: null,
+    created_at: new Date(NOW).toISOString(),
+    updated_at: new Date(NOW).toISOString(),
+    ...overrides,
+  };
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+interface Server {
+  sends: SendRecord[];
+  allowance: { hour_left: number; day_left: number };
+  onSend?: (body: { confirm_resend: boolean }) => Response;
+}
+
+function serve(server: Server) {
+  fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url.endsWith("/sends") && method === "GET") {
+      return Promise.resolve(json({ sends: server.sends, allowance: server.allowance }));
+    }
+    if (url.endsWith("/send") && method === "POST") {
+      const body = JSON.parse(String(init?.body));
+      if (server.onSend) {
+        return Promise.resolve(server.onSend(body));
+      }
+      const created = record();
+      server.sends = [created, ...server.sends];
+      server.allowance = { hour_left: server.allowance.hour_left - 1, day_left: server.allowance.day_left - 1 };
+      return Promise.resolve(json(created, 202));
+    }
+    if (/\/api\/sends\/\d+$/.test(url) && method === "DELETE") {
+      server.sends = [{ ...server.sends[0]!, status: "cancelled", error_code: "undone" }, ...server.sends.slice(1)];
+      return Promise.resolve(json(server.sends[0]));
+    }
+    return Promise.resolve(json({ error: { code: "not_found", message: "x" } }, 404));
+  });
+}
+
+function gets(): number {
+  return fetchMock.mock.calls.filter(([, init]) => ((init as RequestInit | undefined)?.method ?? "GET") === "GET").length;
+}
+
+function panel(overrides: Partial<Parameters<typeof SendPanel>[0]> = {}) {
+  const onStatus = vi.fn();
+  render(
+    <SendPanel
+      draftId={5}
+      approvedVersion={2}
+      locked={false}
+      onStatus={onStatus}
+      onSignedOut={() => undefined}
+      {...overrides}
+    />,
+  );
+  return onStatus;
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  fetchMock.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("SendPanel", () => {
+  it("renders nothing for an unapproved draft that was never sent", async () => {
+    serve({ sends: [], allowance: { hour_left: 3, day_left: 10 } });
+    const { container } = render(
+      <SendPanel draftId={5} approvedVersion={null} locked={false} onStatus={() => undefined} onSignedOut={() => undefined} />,
+    );
+    await flush();
+
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows the sends left, queues with a local countdown and fetches the status once", async () => {
+    const server: Server = { sends: [], allowance: { hour_left: 3, day_left: 10 } };
+    serve(server);
+    const onStatus = panel();
+    await flush();
+    expect(screen.getByText("You can send 3 more this hour and 10 more today.")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send this email" }));
+    await flush();
+    await flush();
+    const post = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === "POST");
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ confirm_resend: false });
+    expect(screen.getByRole("status")).toHaveTextContent("Sending in 60 s. You can still undo.");
+    expect(onStatus).toHaveBeenLastCalledWith("queued");
+    expect(screen.queryByRole("button", { name: "Send this email" })).toBeNull();
+
+    const before = gets();
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Sending in 57 s.");
+    expect(screen.getByRole("button", { name: "Undo send (57 seconds left)" })).toBeVisible();
+    await act(async () => {
+      vi.advanceTimersByTime(50_000);
+    });
+    expect(gets()).toBe(before); // no server polling during the countdown
+
+    server.sends = [{ ...server.sends[0]!, status: "sent", updated_at: new Date(NOW + 62_000).toISOString() }];
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+    });
+    await flush();
+    expect(gets()).toBe(before + 1); // exactly one fetch after send_after
+    expect(screen.getByRole("status")).toHaveTextContent("Sent on 2026-11-29. It is in your Gmail Sent folder.");
+    expect(onStatus).toHaveBeenLastCalledWith("sent");
+
+    await act(async () => {
+      vi.advanceTimersByTime(600_000);
+    });
+    expect(gets()).toBe(before + 1); // idle: nothing more
+  });
+
+  it("undoes a queued send", async () => {
+    serve({ sends: [record()], allowance: { hour_left: 2, day_left: 9 } });
+    panel();
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: /Undo send/ }));
+    await flush();
+    await flush();
+
+    expect(screen.getByRole("status")).toHaveTextContent("You undid this send. Nothing was sent.");
+    expect(screen.getByRole("button", { name: "Send this email" })).toBeEnabled();
+  });
+
+  it("warns about an unknown outcome and asks before sending again", async () => {
+    const posts: boolean[] = [];
+    const server: Server = {
+      sends: [record({ status: "unknown", error_code: "gmail_outcome_unknown" })],
+      allowance: { hour_left: 2, day_left: 9 },
+      onSend: (body) => {
+        posts.push(body.confirm_resend);
+        return body.confirm_resend
+          ? json(record({ id: 10 }), 202)
+          : json({ error: { code: "send_outcome_unknown", message: "x" } }, 409);
+      },
+    };
+    serve(server);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    panel();
+    await flush();
+    expect(screen.getByRole("status")).toHaveTextContent("Check your Gmail Sent folder before sending it again.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send again…" }));
+    await flush();
+    await flush();
+    await flush();
+
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/Sent folder/);
+    expect(posts).toEqual([false, true]);
+  });
+
+  it("does not resend when the student cancels the confirmation", async () => {
+    const posts: boolean[] = [];
+    serve({
+      sends: [record({ status: "unknown" })],
+      allowance: { hour_left: 2, day_left: 9 },
+      onSend: (body) => {
+        posts.push(body.confirm_resend);
+        return json({ error: { code: "send_outcome_unknown", message: "x" } }, 409);
+      },
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    panel();
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send again…" }));
+    await flush();
+    await flush();
+
+    expect(posts).toEqual([false]);
+  });
+
+  it("shows a cap error with the time sending is possible again", async () => {
+    serve({
+      sends: [],
+      allowance: { hour_left: 1, day_left: 9 },
+      onSend: () => json({ error: { code: "send_limit_hour", message: "x" } }, 429, { "Retry-After": "600" }),
+    });
+    panel();
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send this email" }));
+    await flush();
+    await flush();
+
+    const at = formatClock(new Date(NOW + 600_000));
+    expect(screen.getByRole("alert")).toHaveTextContent(`hourly limit. You can send again at ${at}.`);
+  });
+
+  it("disables Send when a cap is reached or the editor is locked", async () => {
+    serve({ sends: [], allowance: { hour_left: 0, day_left: 7 } });
+    panel();
+    await flush();
+    expect(screen.getByRole("button", { name: "Send this email" })).toBeDisabled();
+    cleanup();
+
+    serve({ sends: [], allowance: { hour_left: 3, day_left: 10 } });
+    panel({ locked: true });
+    await flush();
+    expect(screen.getByRole("button", { name: "Send this email" })).toBeDisabled();
+  });
+});
+
+describe("send copy", () => {
+  it.each([
+    [{ status: "sending" }, "Sending now…"],
+    [{ status: "queued", attempts: 1 }, "Gmail was busy. Retrying automatically in 60 s."],
+    [{ status: "cancelled", error_code: "draft_changed" }, "the draft changed after you clicked Send"],
+    [{ status: "cancelled", error_code: "approval_withdrawn" }, "you withdrew the approval"],
+    [{ status: "failed", error_code: "gmail_reauth_needed" }, "reconnect this Gmail account"],
+    [{ status: "failed", error_code: "gmail_service_misconfigured" }, "operator has been alerted"],
+    [{ status: "failed", error_code: "something_new" }, "Not sent. Try again."],
+  ] as const)("describes %o", (overrides, text) => {
+    expect(describeSend(record(overrides as Partial<SendRecord>), NOW)).toContain(text);
+  });
+
+  it("describes API errors without raw codes", () => {
+    expect(describeSendError(new ApiError("x", { status: 409, code: "too_late" }))).toBe(
+      "Too late to undo: this email is already being sent.",
+    );
+    expect(describeSendError(new ApiError("x", { status: 503, code: "gmail_disabled" }))).toBe(
+      "Sending is turned off on this server.",
+    );
+    expect(
+      describeSendError(new ApiError("x", { status: 429, code: "send_limit_day", retryAfterSeconds: 3600 }), NOW),
+    ).toContain(`You can send again at ${formatClock(new Date(NOW + 3_600_000))}.`);
+  });
+});

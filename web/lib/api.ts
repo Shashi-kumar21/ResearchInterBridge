@@ -970,6 +970,8 @@ export interface DraftSummary {
   readonly recipient: string | null;
   readonly flag_count: number;
   readonly approved: boolean;
+  /** The latest send's status, or null if never sent (Phase 10). */
+  readonly send_status?: SendStatus | null;
   readonly updated_at: string;
 }
 
@@ -1057,3 +1059,43 @@ export function isGoogleAuthorizationUrl(url: string): boolean {
   }
 }
 
+
+// --------------------------------------------------------------------------- //
+// sending (Phase 10, ADR-028)
+// --------------------------------------------------------------------------- //
+
+export type SendStatus = "queued" | "sending" | "sent" | "failed" | "cancelled" | "unknown";
+
+/** One send attempt. Ids, status and times only; the text stays in the draft. */
+export interface SendRecord {
+  readonly id: number;
+  readonly draft_id: number;
+  readonly version_no: number;
+  readonly status: SendStatus;
+  readonly send_after: string;
+  readonly attempts: number;
+  readonly error_code: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface SendList {
+  readonly sends: readonly SendRecord[];
+  readonly allowance: { readonly hour_left: number; readonly day_left: number };
+}
+
+/** Queue the approved version; it is sent after a 60-second undo window. */
+export function sendDraft(draftId: number, confirmResend = false): Promise<SendRecord> {
+  return request<SendRecord>(`/api/drafts/${draftId}/send`, {
+    method: "POST",
+    body: { confirm_resend: confirmResend },
+  });
+}
+
+export function listDraftSends(draftId: number): Promise<SendList> {
+  return request<SendList>(`/api/drafts/${draftId}/sends`);
+}
+
+export function undoSend(sendId: number): Promise<SendRecord> {
+  return request<SendRecord>(`/api/sends/${sendId}`, { method: "DELETE" });
+}
