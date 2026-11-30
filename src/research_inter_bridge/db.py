@@ -885,6 +885,64 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=24,
+        name="email_sends_guardrails",
+        statements=(
+            # ADR-029 / QA point 3. Adding 'paused' to the status CHECK needs a
+            # table rebuild in SQLite: copy, drop, rename, then recreate every
+            # index. 'paused' joins the live index so paused content cannot be
+            # queued twice. New columns: the canonical university (for the
+            # 5-per-university cap), the claim time (caps count on the claim
+            # day) and why a due send is being held.
+            """
+            CREATE TABLE email_sends_v24 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                draft_id INTEGER NOT NULL REFERENCES email_drafts (id) ON DELETE CASCADE,
+                version_no INTEGER NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                sender_account_id INTEGER
+                    REFERENCES connected_email_accounts (id) ON DELETE SET NULL,
+                message_id TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL CHECK (status IN
+                    ('queued', 'sending', 'sent', 'failed', 'cancelled', 'unknown', 'paused')),
+                send_after TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                gmail_message_id TEXT,
+                error_code TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                university_key TEXT,
+                claimed_at TEXT,
+                hold_reason TEXT
+            )
+            """,
+            "INSERT INTO email_sends_v24 (id, user_id, draft_id, version_no, content_sha256, "
+            "sender_account_id, message_id, status, send_after, attempts, gmail_message_id, "
+            "error_code, created_at, updated_at) SELECT id, user_id, draft_id, version_no, "
+            "content_sha256, sender_account_id, message_id, status, send_after, attempts, "
+            "gmail_message_id, error_code, created_at, updated_at FROM email_sends",
+            "DROP TABLE email_sends",
+            "ALTER TABLE email_sends_v24 RENAME TO email_sends",
+            "CREATE UNIQUE INDEX idx_email_sends_live ON email_sends (draft_id, content_sha256) "
+            "WHERE status IN ('queued', 'sending', 'sent', 'paused')",
+            "CREATE INDEX idx_email_sends_user_created ON email_sends (user_id, created_at)",
+            "CREATE INDEX idx_email_sends_created ON email_sends (created_at)",
+            "CREATE INDEX idx_email_sends_due ON email_sends (send_after) WHERE status = 'queued'",
+            "CREATE INDEX idx_email_sends_sending ON email_sends (updated_at) "
+            "WHERE status = 'sending'",
+            # Caps by planned send day (per student and global).
+            "CREATE INDEX idx_email_sends_user_send_after ON email_sends (user_id, send_after)",
+            "CREATE INDEX idx_email_sends_send_after ON email_sends (send_after)",
+            # Spacing and the per-account ceiling.
+            "CREATE INDEX idx_email_sends_account_claimed ON email_sends "
+            "(sender_account_id, claimed_at)",
+            # The 5-per-university cap.
+            "CREATE INDEX idx_email_sends_university ON email_sends "
+            "(user_id, university_key, claimed_at)",
+        ),
+    ),
 )
 
 

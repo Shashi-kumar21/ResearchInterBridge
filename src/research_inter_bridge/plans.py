@@ -39,10 +39,15 @@ def limits_for(
     *,
     user_id: int,
     now: datetime | None = None,
+    promote: bool = False,
 ) -> Limits:
-    """The caps for this student, promoting first if the flag allows it."""
+    """The caps for this student.
 
-    if settings.plan_auto_promotion:
+    ``promote`` is passed only on the queue path, so a read never changes a
+    plan (QA n2 on #66).
+    """
+
+    if promote and settings.plan_auto_promotion:
         _maybe_promote(connection, user_id, now or datetime.now(UTC))
     plan = plan_of(connection, user_id)
     daily = settings.plan_established_daily if plan == "established" else settings.plan_free_daily

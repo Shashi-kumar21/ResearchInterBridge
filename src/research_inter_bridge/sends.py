@@ -10,8 +10,10 @@ Rules enforced here:
   Queuing again returns the existing row, so a double click or a retry never
   sends twice. A ``cancelled`` or ``failed`` send can be queued again.
 * **Caps.** A per-student daily cap from the student's plan (ADR-029: Free 20,
-  Established 50) and a global daily cap, over rolling 24-hour windows, passed
-  in as :class:`Limits`. They count
+  Established 50) and a global daily cap, passed in as :class:`Limits`. They
+  are counted on the UTC calendar day of each send's planned time
+  (``send_after``), so a re-queued or scheduled send counts once, on the day it
+  goes out (QA point 2). They count
   ``queued``, ``sending``, ``sent`` and ``unknown`` rows (anything that may
   reach a professor). The count and the insert share one ``BEGIN IMMEDIATE``
   transaction, so parallel clicks cannot both pass a cap.
@@ -29,16 +31,17 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from . import db, drafts, email_accounts
+from . import db, drafts, email_accounts, sendpolicy
+from . import faculty as faculty_service
 from .errors import EmailAccountError, SendError
 
 UNDO_SECONDS = 60
 DAY = timedelta(days=1)
 
 #: Statuses that may reach (or may have reached) a professor; caps count these.
-COUNTED_STATUSES = ("queued", "sending", "sent", "unknown")
+COUNTED_STATUSES = ("queued", "sending", "sent", "unknown", "paused")
 #: Statuses covered by the one-live-send-per-approval index.
-LIVE_STATUSES = ("queued", "sending", "sent")
+LIVE_STATUSES = ("queued", "sending", "sent", "paused")
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +58,8 @@ class Send:
     error_code: str | None
     created_at: str
     updated_at: str
+    #: Why a due send is waiting (spacing, account_ceiling, university_cap).
+    hold_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,11 +141,18 @@ def queue(
             code="send_reauth_needed",
         )
     content = draft.approval.content_sha256
+    university = None
+    try:
+        member = faculty_service.get_faculty(connection, draft.target_id, now=moment)
+        university = sendpolicy.normalise_university(member.institution)
+    except Exception:  # noqa: BLE001 - the cap is skipped, never guessed, if unknown
+        university = None
+    planned = moment + timedelta(seconds=UNDO_SECONDS)
 
     with db.transaction(connection):
         existing = connection.execute(
             "SELECT * FROM email_sends WHERE draft_id = ? AND content_sha256 = ? "
-            "AND status IN ('queued', 'sending', 'sent')",
+            "AND status IN ('queued', 'sending', 'sent', 'paused')",
             (draft_id, content),
         ).fetchone()
         if existing is not None:
@@ -157,12 +169,12 @@ def queue(
                     "Gmail Sent folder, then confirm to send again.",
                     code="send_outcome_unknown",
                 )
-        _check_caps(connection, user_id, moment, limits)
+        _check_caps(connection, user_id, planned, limits)
         stamp = utc_iso(moment)
         cursor = connection.execute(
             "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
-            "sender_account_id, message_id, status, send_after, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
+            "sender_account_id, message_id, status, send_after, created_at, updated_at, "
+            "university_key) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
             (
                 user_id,
                 draft_id,
@@ -170,9 +182,10 @@ def queue(
                 content,
                 sender.id,
                 message_id_for(sender.email),
-                utc_iso(moment + timedelta(seconds=UNDO_SECONDS)),
+                utc_iso(planned),
                 stamp,
                 stamp,
+                university,
             ),
         )
         send_id = int(cursor.lastrowid or 0)
@@ -201,13 +214,13 @@ def cancel(
     send_id: int,
     now: datetime | None = None,
 ) -> Send:
-    """Undo a queued send. Fails with ``too_late`` once the worker has claimed it."""
+    """Undo a queued or paused send. Fails with ``too_late`` once claimed."""
 
     stamp = utc_iso(now or datetime.now(UTC))
     with db.transaction(connection):
         cursor = connection.execute(
             "UPDATE email_sends SET status = 'cancelled', error_code = 'undone', updated_at = ? "
-            "WHERE id = ? AND user_id = ? AND status = 'queued'",
+            "WHERE id = ? AND user_id = ? AND status IN ('queued', 'paused')",
             (stamp, send_id, user_id),
         )
         row = connection.execute(
@@ -226,6 +239,51 @@ def cancel(
             connection,
             actor=f"user:{user_id}",
             action="email.send_cancelled",
+            outcome="success",
+            target_type="email_send",
+            target_id=str(send_id),
+            metadata={"draft_id": int(row["draft_id"])},
+        )
+    return _row_to_send(row)
+
+
+def resume(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    send_id: int,
+    now: datetime | None = None,
+) -> Send:
+    """Put a paused send back in the queue, with a fresh 60-second undo window.
+
+    The claim-time re-check still runs, so a send whose account is still
+    flagged is paused again rather than sent.
+    """
+
+    moment = now or datetime.now(UTC)
+    with db.transaction(connection):
+        cursor = connection.execute(
+            "UPDATE email_sends SET status = 'queued', send_after = ?, error_code = NULL, "
+            "hold_reason = NULL, attempts = 0, updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND status = 'paused'",
+            (
+                utc_iso(moment + timedelta(seconds=UNDO_SECONDS)),
+                utc_iso(moment),
+                send_id,
+                user_id,
+            ),
+        )
+        row = connection.execute(
+            "SELECT * FROM email_sends WHERE id = ? AND user_id = ?", (send_id, user_id)
+        ).fetchone()
+        if row is None:
+            raise SendError(f"send {send_id} was not found.", code="send_missing")
+        if cursor.rowcount == 0:
+            raise SendError("only a paused send can be resumed.", code="send_not_paused")
+        db.record_audit_event(
+            connection,
+            actor=f"user:{user_id}",
+            action="email.send_resumed",
             outcome="success",
             target_type="email_send",
             target_id=str(send_id),
@@ -279,7 +337,7 @@ def allowance(
     return Allowance(
         plan=limits.plan,
         daily_cap=limits.user_daily,
-        day_left=max(0, limits.user_daily - _count(connection, moment - DAY, user_id)),
+        day_left=max(0, limits.user_daily - _count(connection, moment, user_id)),
     )
 
 
@@ -302,60 +360,45 @@ def export_payload(connection: sqlite3.Connection, user_id: int) -> list[dict[st
     ]
 
 
-def _count(connection: sqlite3.Connection, since: datetime, user_id: int | None) -> int:
-    placeholders = ", ".join("?" for _ in COUNTED_STATUSES)
-    if user_id is None:
-        sql = (
-            f"SELECT COUNT(*) FROM email_sends WHERE created_at > ? "  # noqa: S608 - fixed placeholders
-            f"AND status IN ({placeholders})"
-        )
-        params: tuple[object, ...] = (utc_iso(since), *COUNTED_STATUSES)
-    else:
-        sql = (
-            f"SELECT COUNT(*) FROM email_sends WHERE user_id = ? AND created_at > ? "  # noqa: S608
-            f"AND status IN ({placeholders})"
-        )
-        params = (user_id, utc_iso(since), *COUNTED_STATUSES)
-    return int(connection.execute(sql, params).fetchone()[0])
+def _day_bounds(moment: datetime) -> tuple[datetime, datetime]:
+    start = datetime.combine(moment.astimezone(UTC).date(), datetime.min.time(), tzinfo=UTC)
+    return start, start + DAY
 
 
-def _retry_after(
-    connection: sqlite3.Connection, moment: datetime, window: timedelta, user_id: int | None
-) -> int:
-    """Seconds until the oldest counted send leaves the window."""
+def _count(connection: sqlite3.Connection, planned: datetime, user_id: int | None) -> int:
+    """Counted sends planned on the same UTC day as ``planned``."""
 
+    start, end = _day_bounds(planned)
     placeholders = ", ".join("?" for _ in COUNTED_STATUSES)
     where = "user_id = ? AND " if user_id is not None else ""
     params: tuple[object, ...] = ((user_id,) if user_id is not None else ()) + (
-        utc_iso(moment - window),
+        utc_iso(start),
+        utc_iso(end),
         *COUNTED_STATUSES,
     )
-    oldest = connection.execute(
-        f"SELECT MIN(created_at) FROM email_sends WHERE {where}created_at > ? "  # noqa: S608
-        f"AND status IN ({placeholders})",
-        params,
-    ).fetchone()[0]
-    if oldest is None:
-        return 1
-    leaves = datetime.fromisoformat(str(oldest)) + window
-    return max(1, int((leaves - moment).total_seconds()) + 1)
+    sql = (
+        f"SELECT COUNT(*) FROM email_sends WHERE {where}send_after >= ? "  # noqa: S608
+        f"AND send_after < ? AND status IN ({placeholders})"
+    )
+    return int(connection.execute(sql, params).fetchone()[0])
 
 
 def _check_caps(
-    connection: sqlite3.Connection, user_id: int, moment: datetime, limits: Limits
+    connection: sqlite3.Connection, user_id: int, planned: datetime, limits: Limits
 ) -> None:
     """Must run inside the queuing transaction (QA point 2 on Phase 10)."""
 
     checks = (
-        (user_id, DAY, limits.user_daily, "send_limit_day", "a day on your plan"),
-        (None, DAY, limits.global_daily, "send_limit_global", "a day across the service"),
+        (user_id, limits.user_daily, "send_limit_day", "a day on your plan"),
+        (None, limits.global_daily, "send_limit_global", "a day across the service"),
     )
-    for subject, window, cap, code, label in checks:
-        if _count(connection, moment - window, subject) >= cap:
+    for subject, cap, code, label in checks:
+        if _count(connection, planned, subject) >= cap:
+            _, end = _day_bounds(planned)
             raise SendError(
                 f"the limit of {cap} emails {label} is reached; try again later.",
                 code=code,
-                retry_after=_retry_after(connection, moment, window, subject),
+                retry_after=max(1, int((end - planned).total_seconds()) + 1),
             )
 
 
@@ -375,4 +418,5 @@ def _row_to_send(row: sqlite3.Row) -> Send:
         error_code=None if row["error_code"] is None else str(row["error_code"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        hold_reason=None if row["hold_reason"] is None else str(row["hold_reason"]),
     )

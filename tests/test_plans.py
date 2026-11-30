@@ -95,7 +95,11 @@ def test_auto_promotion_is_off_until_phase_11(
     assert plans.limits_for(connection, settings(tmp_path), user_id=user, now=now).plan == "free"
 
     promoted = plans.limits_for(
-        connection, settings(tmp_path, plan_auto_promotion=True), user_id=user, now=now
+        connection,
+        settings(tmp_path, plan_auto_promotion=True),
+        user_id=user,
+        now=now,
+        promote=True,
     )
     assert promoted.plan == "established"
     source = connection.execute(
@@ -111,7 +115,7 @@ def test_auto_promotion_needs_age_and_volume(
     config = settings(tmp_path, plan_auto_promotion=True)
     _sent(connection, user, 25, now - timedelta(days=5))
 
-    assert plans.limits_for(connection, config, user_id=user, now=now).plan == "free"
+    assert plans.limits_for(connection, config, user_id=user, now=now, promote=True).plan == "free"
 
 
 def test_plans_are_deleted_with_the_account(connection: sqlite3.Connection, user: int) -> None:
