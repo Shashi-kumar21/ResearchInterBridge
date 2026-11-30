@@ -12,8 +12,11 @@ each failure means.
 | `RIB_GOOGLE_CLIENT_ID` / `RIB_GOOGLE_CLIENT_SECRET` / `RIB_GOOGLE_REDIRECT_URIS` / `RIB_GMAIL_RETURN_URL` | The OAuth client (Google Cloud project, Testing mode, at most 100 test users). |
 | `RIB_SEND_WORKER` (default `true`) | Runs the in-process send worker. Several API processes may each run one: the atomic claim delivers each email once. Set it to `false` only on a process that must never send. |
 
-The send caps are 3 per hour and 10 per 24 hours per student, plus 500 per
-24 hours for the whole server. They are constants in `sends.py`.
+The send caps come from the student's free plan (ADR-029):
+`RIB_PLAN_FREE_DAILY` (20) or `RIB_PLAN_ESTABLISHED_DAILY` (50), plus
+`RIB_SEND_GLOBAL_DAILY` (500) for the whole server, over rolling 24 hours.
+None may exceed 50 per student. Grant Established with
+`python -m research_inter_bridge plan-grant --user-id N --plan established`.
 
 ## How a send moves
 

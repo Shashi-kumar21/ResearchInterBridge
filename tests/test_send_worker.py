@@ -166,7 +166,7 @@ def test_a_change_during_the_undo_window_cancels_the_send(
     assert google.calls == []
 
 
-def test_a_flagged_account_or_unverified_recipient_cancels_at_send_time(
+def test_a_flagged_account_pauses_the_send_at_claim_time(
     connection: sqlite3.Connection, tmp_path: Path, now: datetime
 ) -> None:
     user, draft_id, send = queued(connection, tmp_path, now)
@@ -178,7 +178,7 @@ def test_a_flagged_account_or_unverified_recipient_cancels_at_send_time(
 
     run(connection, tmp_path, now + LATER, FakeGoogle())
 
-    assert status_of(connection, send.id)[:2] == ("cancelled", "send_reauth_needed")
+    assert status_of(connection, send.id)[:2] == ("paused", "send_reauth_needed")
 
 
 def test_retries_back_off_recheck_each_time_and_stop_after_three_attempts(
@@ -232,14 +232,14 @@ def test_an_unknown_outcome_is_never_retried_and_needs_confirmation_to_resend(
     assert again.status == "queued" and again.id != send.id
 
 
-def test_a_reauth_failure_fails_the_send_and_flags_the_account(
+def test_a_reauth_failure_pauses_the_send_and_flags_the_account(
     connection: sqlite3.Connection, tmp_path: Path, now: datetime
 ) -> None:
     user, draft_id, send = queued(connection, tmp_path, now)
 
     run(connection, tmp_path, now + LATER, FakeGoogle(token=(400, {"error": "invalid_grant"})))
 
-    assert status_of(connection, send.id)[:2] == ("failed", "gmail_reauth_needed")
+    assert status_of(connection, send.id)[:2] == ("paused", "gmail_reauth_needed")
     account_id = drafts.get_draft(
         connection, user_id=user, draft_id=draft_id
     ).current.sender_account_id
@@ -357,7 +357,7 @@ def test_send_list_and_undo_routes(api: tuple[TestClient, int]) -> None:
 
     listing = client.get(f"/api/drafts/{draft_id}/sends").json()
     assert [s["id"] for s in listing["sends"]] == [body["id"]]
-    assert listing["allowance"] == {"hour_left": 2, "day_left": 9}
+    assert listing["allowance"] == {"plan": "free", "daily_cap": 20, "day_left": 19}
 
     undone = client.delete(f"/api/sends/{body['id']}")
     assert undone.status_code == 200 and undone.json()["status"] == "cancelled"
@@ -382,12 +382,19 @@ def test_the_send_cap_returns_429_with_retry_after(
     api: tuple[TestClient, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, draft_id = api
-    monkeypatch.setattr(sends, "USER_HOURLY_CAP", 0)
+    with db.session(Path(client.app.state.settings.database_path)) as connection:  # type: ignore[attr-defined]
+        for index in range(20):
+            connection.execute(
+                "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
+                "message_id, status, send_after, created_at, updated_at) "
+                "VALUES (1, ?, 1, ?, ?, 'sent', ?, ?, ?)",
+                (draft_id, f"h{index}", f"<m{index}@x>", *(sends.utc_iso(datetime.now(UTC)),) * 3),
+            )
 
     refused = client.post(f"/api/drafts/{draft_id}/send", json={})
 
     assert refused.status_code == 429
-    assert refused.json()["error"]["code"] == "send_limit_hour"
+    assert refused.json()["error"]["code"] == "send_limit_day"
     assert int(refused.headers["Retry-After"]) >= 1
 
 

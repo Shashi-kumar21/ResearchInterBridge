@@ -20,6 +20,7 @@ from .. import (
     gmail_oauth,
     matching,
     parsing,
+    plans,
     profiles,
     ratelimit,
     recommendations,
@@ -211,7 +212,7 @@ SEND_STATUS_CODES: dict[str, int] = {
     "send_outcome_unknown": status.HTTP_409_CONFLICT,
     "send_already_undone": status.HTTP_409_CONFLICT,
     "too_late": status.HTTP_409_CONFLICT,
-    "send_limit_hour": status.HTTP_429_TOO_MANY_REQUESTS,
+    "send_not_paused": status.HTTP_409_CONFLICT,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
     "send_limit_global": status.HTTP_429_TOO_MANY_REQUESTS,
 }
@@ -1906,6 +1907,7 @@ def _send_out(send: sends.Send) -> SendOut:
         send_after=send.send_after,
         attempts=send.attempts,
         error_code=send.error_code,
+        hold_reason=send.hold_reason,
         created_at=send.created_at,
         updated_at=send.updated_at,
     )
@@ -1940,6 +1942,7 @@ def send_email_draft(
         user_id=account.user_id,
         draft_id=draft_id,
         confirm_resend=payload.confirm_resend,
+        limits=plans.limits_for(connection, settings, user_id=account.user_id, promote=True),
     )
     return _send_out(send)
 
@@ -1949,17 +1952,26 @@ def list_draft_sends(
     draft_id: Annotated[int, Path(ge=1)],
     account: CurrentAccount,
     connection: Connection,
+    settings: SettingsDep,
     response: Response,
 ) -> SendListOut:
     response.headers["Cache-Control"] = "no-store"
     drafts_service.get_draft(connection, user_id=account.user_id, draft_id=draft_id)
-    left = sends.allowance(connection, user_id=account.user_id)
+    left = sends.allowance(
+        connection,
+        user_id=account.user_id,
+        limits=plans.limits_for(connection, settings, user_id=account.user_id),
+    )
     return SendListOut(
         sends=[
             _send_out(item)
             for item in sends.for_draft(connection, user_id=account.user_id, draft_id=draft_id)
         ],
-        allowance=SendAllowanceOut(hour_left=left.hour_left, day_left=left.day_left),
+        allowance=SendAllowanceOut(
+            plan=left.plan,  # type: ignore[arg-type]
+            daily_cap=left.daily_cap,
+            day_left=left.day_left,
+        ),
     )
 
 
@@ -1971,3 +1983,13 @@ def undo_send(
 
     _check_send_budget(connection, account.user_id)
     return _send_out(sends.cancel(connection, user_id=account.user_id, send_id=send_id))
+
+
+@router.post("/sends/{send_id}/resume", response_model=SendOut, tags=["sending"])
+def resume_send(
+    send_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> SendOut:
+    """Re-queue a paused send (after reconnecting), with a fresh undo window."""
+
+    _check_send_budget(connection, account.user_id)
+    return _send_out(sends.resume(connection, user_id=account.user_id, send_id=send_id))

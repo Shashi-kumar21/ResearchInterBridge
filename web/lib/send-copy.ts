@@ -43,6 +43,15 @@ const UNSENT: Readonly<Record<string, string>> = {
   internal_error: "Not sent because of an unexpected error. Try again.",
 };
 
+/** Why a due send is waiting (Phase 10g guardrails). */
+const HOLDS: Readonly<Record<string, string>> = {
+  spacing: "emails from one Gmail account go out at least 90 seconds apart.",
+  account_ceiling: "this Gmail account has reached today’s limit (new accounts warm up over a week).",
+  university_cap: "at most 5 emails per university per day.",
+  plan_daily_cap: "you have reached today’s limit for your plan.",
+  global_daily_cap: "the service has reached today’s sending limit.",
+};
+
 export const UNKNOWN_OUTCOME =
   "This email may already have been sent. Check your Gmail Sent folder before sending it again.";
 
@@ -51,6 +60,10 @@ export function describeSend(send: SendRecord, nowMs: number): string {
   switch (send.status) {
     case "queued": {
       const left = secondsUntil(send.send_after, nowMs);
+      const held = send.hold_reason ? HOLDS[send.hold_reason] : undefined;
+      if (held) {
+        return `Held until ${formatClock(new Date(send.send_after))} (your time): ${held} You can still cancel.`;
+      }
       if (send.attempts > 0) {
         return `Gmail was busy. Retrying automatically in ${left} s. You can still undo.`;
       }
@@ -62,6 +75,8 @@ export function describeSend(send: SendRecord, nowMs: number): string {
       return `Sent on ${formatDate(send.updated_at)}. It is in your Gmail Sent folder.`;
     case "unknown":
       return UNKNOWN_OUTCOME;
+    case "paused":
+      return `Paused. ${UNSENT[send.error_code ?? ""]?.replace(/^Not sent: /, "") ?? "Resume it when the problem is fixed."}`;
     default:
       return UNSENT[send.error_code ?? ""] ?? "Not sent. Try again.";
   }
@@ -75,10 +90,8 @@ export function describeSendError(error: unknown, nowMs: number = Date.now()): s
   const at = error.retryAfterSeconds ? formatClock(new Date(nowMs + error.retryAfterSeconds * 1000)) : null;
   const when = at ? ` You can send again at ${at}.` : " Try again later.";
   switch (error.code) {
-    case "send_limit_hour":
-      return `You have sent 3 emails in the last hour, the hourly limit.${when}`;
     case "send_limit_day":
-      return `You have sent 10 emails in the last 24 hours, the daily limit.${when}`;
+      return `You have reached your plan’s daily sending limit.${when}`;
     case "send_limit_global":
       return `The service has reached today’s sending limit.${when}`;
     case "rate_limited":

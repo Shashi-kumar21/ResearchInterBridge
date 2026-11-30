@@ -689,9 +689,9 @@ class DraftSummaryOut(BaseModel):
     flag_count: int
     approved: bool
     #: The latest send's status, or None if never sent (Phase 10).
-    send_status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown"] | None = (
-        None
-    )
+    send_status: (
+        Literal["queued", "sending", "sent", "failed", "cancelled", "unknown", "paused"] | None
+    ) = None
     updated_at: str
 
 
@@ -744,16 +744,19 @@ class SendOut(BaseModel):
     id: int
     draft_id: int
     version_no: int
-    status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown"]
+    status: Literal["queued", "sending", "sent", "failed", "cancelled", "unknown", "paused"]
     send_after: str
     attempts: int
     error_code: str | None
+    #: Why a due send is waiting: spacing, account_ceiling or university_cap.
+    hold_reason: str | None
     created_at: str
     updated_at: str
 
 
 class SendAllowanceOut(BaseModel):
-    hour_left: int
+    plan: Literal["free", "established"]
+    daily_cap: int
     day_left: int
 
 
