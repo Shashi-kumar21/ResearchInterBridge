@@ -178,4 +178,35 @@ describe("AccountsManager", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("can belong to one student only");
   });
+
+  it("shows the warm-up step and resumes all paused emails from an account", async () => {
+    listing([{ ...ACCOUNT, warmup_day: 2, daily_ceiling: 7, sent_last_24h: 3, paused_sends: 2 }]);
+    const base = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/resume") ? Promise.resolve(json({ resumed: 2 })) : base!(input, init),
+    );
+    const user = userEvent.setup();
+    render(<AccountsManager />);
+
+    expect(await screen.findByTestId("usage-3")).toHaveTextContent(
+      "Warming up: day 2 of 7, so up to 7 emails a day from this account for now.",
+    );
+    expect(screen.getByTestId("usage-3")).toHaveTextContent("Sent in the last 24 hours: 3.");
+    expect(screen.getByText(/2 emails are paused because of this account/)).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Resume all paused emails from asha.rao@gmail.com" }));
+
+    expect(await screen.findByText(/2 paused emails are queued again/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Resume all/ })).toBeNull();
+  });
+
+  it("does not offer resume all until the account is reconnected", async () => {
+    listing([{ ...ACCOUNT, needs_reauth: true, warmup_day: null, daily_ceiling: 20, sent_last_24h: 0, paused_sends: 1 }]);
+    render(<AccountsManager />);
+
+    expect(await screen.findByText(/1 email is paused because of this account. Reconnect it, then resume./)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Resume all/ })).toBeNull();
+    expect(screen.getByTestId("usage-3")).toHaveTextContent("Fully warmed up: up to 20 emails a day");
+  });
 });
+

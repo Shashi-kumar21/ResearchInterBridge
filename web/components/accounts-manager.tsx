@@ -10,6 +10,7 @@ import {
   disconnectEmailAccount,
   isGoogleAuthorizationUrl,
   listEmailAccounts,
+  resumeAccountSends,
   startGmailConnection,
   type EmailAccount,
 } from "@/lib/api";
@@ -154,6 +155,24 @@ export function AccountsManager() {
       .finally(() => setBusy(false));
   }
 
+  function resumeAll(account: EmailAccount): void {
+    setBusy(true);
+    setError(null);
+    resumeAccountSends(account.id)
+      .then(({ resumed }) => {
+        setAccounts((current) =>
+          current.map((item) => (item.id === account.id ? { ...item, paused_sends: 0 } : item)),
+        );
+        setNotice(
+          resumed === 1
+            ? "1 paused email is queued again, with a fresh 60-second undo window."
+            : `${resumed} paused emails are queued again, each with a fresh 60-second undo window.`,
+        );
+      })
+      .catch(fail)
+      .finally(() => setBusy(false));
+  }
+
   if (state === "loading") {
     return <LoadingPanel message="Loading your connected accounts…" />;
   }
@@ -219,6 +238,32 @@ export function AccountsManager() {
                   {account.display_name ? `Shown to professors as “${account.display_name}”. ` : "No display name on this Google account. "}
                   Connected {formatDate(account.connected_at)}.
                 </p>
+                {typeof account.daily_ceiling === "number" ? (
+                  <p className="hint" data-testid={`usage-${account.id}`}>
+                    {account.warmup_day
+                      ? `Warming up: day ${account.warmup_day} of 7, so up to ${account.daily_ceiling} emails a day from this account for now. New Gmail accounts start slowly to protect your reputation.`
+                      : `Fully warmed up: up to ${account.daily_ceiling} emails a day from this account (your plan’s limit).`}{" "}
+                    Sent in the last 24 hours: {account.sent_last_24h ?? 0}.
+                  </p>
+                ) : null}
+                {account.paused_sends ? (
+                  <p className="alert" role="status">
+                    {account.paused_sends === 1 ? "1 email is" : `${account.paused_sends} emails are`} paused
+                    because of this account.{" "}
+                    {account.needs_reauth ? "Reconnect it, then resume." : "You can resume now."}
+                  </p>
+                ) : null}
+                {account.paused_sends && !account.needs_reauth ? (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                    aria-label={`Resume all paused emails from ${account.email}`}
+                    onClick={() => resumeAll(account)}
+                  >
+                    Resume all from this account
+                  </button>
+                ) : null}
                 {account.needs_reauth && enabled ? (
                   <button
                     type="button"
