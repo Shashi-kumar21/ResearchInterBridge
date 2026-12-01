@@ -13,6 +13,28 @@ export function formatClock(date: Date): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/**
+ * "Mon 11 Jan, 09:00" in a given IANA zone (or the viewer's zone when omitted).
+ * A fixed `en-GB` locale keeps the text identical on every machine.
+ */
+export function formatZoned(value: string | Date, zone?: string): string {
+  const date = typeof value === "string" ? new Date(value) : value;
+  return new Intl.DateTimeFormat("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    ...(zone ? { timeZone: zone } : {}),
+  }).format(date);
+}
+
+/** "Mon 11 Jan, 09:00 their time (Mon 11 Jan, 13:30 your time)". */
+export function bothZones(value: string | Date, zone: string): string {
+  return `${formatZoned(value, zone)} their time (${formatZoned(value)} your time)`;
+}
+
 /** Seconds left until `sendAfter`, never negative. */
 export function secondsUntil(sendAfter: string, nowMs: number): number {
   const due = new Date(sendAfter).getTime();
@@ -41,16 +63,31 @@ const UNSENT: Readonly<Record<string, string>> = {
   cv_pdf_too_large: "Not sent: your CV is too long to attach as a PDF. Shorten it and approve again.",
   cv_pdf_empty: "Not sent: the attached CV has no content.",
   internal_error: "Not sent because of an unexpected error. Try again.",
+  recipient_suppressed: "Not sent: this address is on the do-not-contact list and can never be emailed again.",
+};
+
+/** Why a due send is waiting (Phase 10g guardrails). */
+const HOLDS: Readonly<Record<string, string>> = {
+  spacing: "emails from one Gmail account go out at least 90 seconds apart.",
+  account_ceiling: "this Gmail account has reached today’s limit (new accounts warm up over a week).",
+  university_cap: "at most 5 emails per university per day.",
+  plan_daily_cap: "you have reached today’s limit for your plan.",
+  global_daily_cap: "the service has reached today’s sending limit.",
 };
 
 export const UNKNOWN_OUTCOME =
   "This email may already have been sent. Check your Gmail Sent folder before sending it again.";
 
 /** The status line for a send, given the current time (for the countdown). */
-export function describeSend(send: SendRecord, nowMs: number): string {
+export function describeSend(send: SendRecord, nowMs: number, zone?: string | null): string {
   switch (send.status) {
     case "queued": {
       const left = secondsUntil(send.send_after, nowMs);
+      const held = send.hold_reason ? HOLDS[send.hold_reason] : undefined;
+      if (held) {
+        const until = zone ? bothZones(send.send_after, zone) : `${formatZoned(send.send_after)} your time`;
+        return `Held until ${until}: ${held} You can still cancel.`;
+      }
       if (send.attempts > 0) {
         return `Gmail was busy. Retrying automatically in ${left} s. You can still undo.`;
       }
@@ -62,6 +99,8 @@ export function describeSend(send: SendRecord, nowMs: number): string {
       return `Sent on ${formatDate(send.updated_at)}. It is in your Gmail Sent folder.`;
     case "unknown":
       return UNKNOWN_OUTCOME;
+    case "paused":
+      return `Paused. ${UNSENT[send.error_code ?? ""]?.replace(/^Not sent: /, "") ?? "Resume it when the problem is fixed."}`;
     default:
       return UNSENT[send.error_code ?? ""] ?? "Not sent. Try again.";
   }
@@ -75,10 +114,8 @@ export function describeSendError(error: unknown, nowMs: number = Date.now()): s
   const at = error.retryAfterSeconds ? formatClock(new Date(nowMs + error.retryAfterSeconds * 1000)) : null;
   const when = at ? ` You can send again at ${at}.` : " Try again later.";
   switch (error.code) {
-    case "send_limit_hour":
-      return `You have sent 3 emails in the last hour, the hourly limit.${when}`;
     case "send_limit_day":
-      return `You have sent 10 emails in the last 24 hours, the daily limit.${when}`;
+      return `You have reached your plan’s daily sending limit.${when}`;
     case "send_limit_global":
       return `The service has reached today’s sending limit.${when}`;
     case "rate_limited":
@@ -97,6 +134,8 @@ export function describeSendError(error: unknown, nowMs: number = Date.now()): s
       return "This send was already undone.";
     case "send_outcome_unknown":
       return UNKNOWN_OUTCOME;
+    case "recipient_suppressed":
+      return "This address is on the do-not-contact list (an opt-out, bounce or stop request) and can never be emailed again.";
     default:
       return describeApiError(error);
   }

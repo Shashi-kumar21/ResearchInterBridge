@@ -4,8 +4,8 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { describeSend, describeSendError, formatClock } from "@/lib/send-copy";
-import { ApiError, type SendRecord } from "@/lib/api";
+import { bothZones, describeSend, describeSendError, formatClock, formatZoned } from "@/lib/send-copy";
+import { ApiError, type SendRecord, type SendTiming } from "@/lib/api";
 
 import { SendPanel } from "./send-panel";
 
@@ -36,14 +36,23 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 
 interface Server {
   sends: SendRecord[];
-  allowance: { hour_left: number; day_left: number };
-  onSend?: (body: { confirm_resend: boolean }) => Response;
+  allowance: { plan: "free" | "established"; daily_cap: number; day_left: number };
+  onSend?: (body: { confirm_resend: boolean; when?: string }) => Response;
+  timing?: SendTiming;
 }
 
 function serve(server: Server) {
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
+    if (url.endsWith("/timing") && server.timing) {
+      return Promise.resolve(json(server.timing));
+    }
+    if (url.endsWith("/timezone") && method === "PUT" && server.timing) {
+      const body = JSON.parse(String(init?.body));
+      server.timing = { ...server.timing, zone: body.zone, zone_source: "confirmed", zone_options: [], recipient_now: new Date(NOW).toISOString() };
+      return Promise.resolve(json(server.timing));
+    }
     if (url.endsWith("/sends") && method === "GET") {
       return Promise.resolve(json({ sends: server.sends, allowance: server.allowance }));
     }
@@ -54,7 +63,7 @@ function serve(server: Server) {
       }
       const created = record();
       server.sends = [created, ...server.sends];
-      server.allowance = { hour_left: server.allowance.hour_left - 1, day_left: server.allowance.day_left - 1 };
+      server.allowance = { ...server.allowance, day_left: server.allowance.day_left - 1 };
       return Promise.resolve(json(created, 202));
     }
     if (/\/api\/sends\/\d+$/.test(url) && method === "DELETE") {
@@ -108,7 +117,7 @@ afterEach(() => {
 
 describe("SendPanel", () => {
   it("renders nothing for an unapproved draft that was never sent", async () => {
-    serve({ sends: [], allowance: { hour_left: 3, day_left: 10 } });
+    serve({ sends: [], allowance: { plan: "free", daily_cap: 20, day_left: 10 } });
     const { container } = render(
       <SendPanel draftId={5} approvedVersion={null} locked={false} onStatus={() => undefined} onSignedOut={() => undefined} />,
     );
@@ -118,17 +127,17 @@ describe("SendPanel", () => {
   });
 
   it("shows the sends left, queues with a local countdown and fetches the status after the window", async () => {
-    const server: Server = { sends: [], allowance: { hour_left: 3, day_left: 10 } };
+    const server: Server = { sends: [], allowance: { plan: "free", daily_cap: 20, day_left: 10 } };
     serve(server);
     const onStatus = panel();
     await flush();
-    expect(screen.getByText("You can send 3 more this hour and 10 more today.")).toBeVisible();
+    expect(screen.getByText(/You can send 10 more today \(Free plan: 20 a day, always free\)/)).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Send this email" }));
     await flush();
     await flush();
     const post = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === "POST");
-    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ confirm_resend: false });
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ confirm_resend: false, when: "now" });
     // The live region has a stable sentence; the countdown sits outside it (QA n2 on #64).
     expect(screen.getByRole("status")).toHaveTextContent("Queued. It will be sent after the 60-second undo window.");
     expect(screen.getByTestId("send-countdown")).toHaveTextContent("Sending in 60 s. You can still undo.");
@@ -166,7 +175,7 @@ describe("SendPanel", () => {
   it("re-checks at most three times while still queued, then offers Check status (QA n1 on #64)", async () => {
     const server: Server = {
       sends: [record({ send_after: new Date(NOW + 2_000).toISOString() })],
-      allowance: { hour_left: 2, day_left: 9 },
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
     };
     serve(server);
     panel();
@@ -200,7 +209,7 @@ describe("SendPanel", () => {
   it("checks a row that is already sending when the panel opens", async () => {
     const server: Server = {
       sends: [record({ status: "sending", send_after: new Date(NOW - 10_000).toISOString() })],
-      allowance: { hour_left: 2, day_left: 9 },
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
     };
     serve(server);
     panel();
@@ -217,8 +226,34 @@ describe("SendPanel", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Sent on");
   });
 
+  it("offers resume and cancel for a paused send", async () => {
+    const server: Server = {
+      sends: [record({ status: "paused", error_code: "gmail_reauth_needed" })],
+      allowance: { plan: "free", daily_cap: 20, day_left: 19 },
+    };
+    serve(server);
+    const base = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/resume")) {
+        server.sends = [{ ...server.sends[0]!, status: "queued", error_code: null }];
+        return Promise.resolve(json(server.sends[0]));
+      }
+      return base!(input, init);
+    });
+    panel();
+    await flush();
+    expect(screen.getByRole("status")).toHaveTextContent("Paused. Google asked you to reconnect");
+    expect(screen.getByRole("link", { name: "Reconnect or manage accounts" })).toHaveAttribute("href", "/accounts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await flush();
+    await flush();
+
+    expect(screen.getByRole("button", { name: /Undo send/ })).toBeVisible();
+  });
+
   it("undoes a queued send", async () => {
-    serve({ sends: [record()], allowance: { hour_left: 2, day_left: 9 } });
+    serve({ sends: [record()], allowance: { plan: "free", daily_cap: 20, day_left: 9 } });
     panel();
     await flush();
 
@@ -234,7 +269,7 @@ describe("SendPanel", () => {
     const posts: boolean[] = [];
     const server: Server = {
       sends: [record({ status: "unknown", error_code: "gmail_outcome_unknown" })],
-      allowance: { hour_left: 2, day_left: 9 },
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
       onSend: (body) => {
         posts.push(body.confirm_resend);
         return body.confirm_resend
@@ -261,7 +296,7 @@ describe("SendPanel", () => {
     const posts: boolean[] = [];
     serve({
       sends: [record({ status: "unknown" })],
-      allowance: { hour_left: 2, day_left: 9 },
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
       onSend: (body) => {
         posts.push(body.confirm_resend);
         return json({ error: { code: "send_outcome_unknown", message: "x" } }, 409);
@@ -281,8 +316,8 @@ describe("SendPanel", () => {
   it("shows a cap error with the time sending is possible again", async () => {
     serve({
       sends: [],
-      allowance: { hour_left: 1, day_left: 9 },
-      onSend: () => json({ error: { code: "send_limit_hour", message: "x" } }, 429, { "Retry-After": "600" }),
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
+      onSend: () => json({ error: { code: "send_limit_day", message: "x" } }, 429, { "Retry-After": "600" }),
     });
     panel();
     await flush();
@@ -292,20 +327,94 @@ describe("SendPanel", () => {
     await flush();
 
     const at = formatClock(new Date(NOW + 600_000));
-    expect(screen.getByRole("alert")).toHaveTextContent(`hourly limit. You can send again at ${at}.`);
+    expect(screen.getByRole("alert")).toHaveTextContent(`daily sending limit. You can send again at ${at}.`);
   });
 
   it("disables Send when a cap is reached or the editor is locked", async () => {
-    serve({ sends: [], allowance: { hour_left: 0, day_left: 7 } });
+    serve({ sends: [], allowance: { plan: "free", daily_cap: 20, day_left: 0 } });
     panel();
     await flush();
     expect(screen.getByRole("button", { name: "Send this email" })).toBeDisabled();
     cleanup();
 
-    serve({ sends: [], allowance: { hour_left: 3, day_left: 10 } });
+    serve({ sends: [], allowance: { plan: "free", daily_cap: 20, day_left: 10 } });
     panel({ locked: true });
     await flush();
     expect(screen.getByRole("button", { name: "Send this email" })).toBeDisabled();
+  });
+});
+
+describe("SendPanel timing (Phase 10h)", () => {
+  const TIMING: SendTiming = {
+    zone: "Europe/Berlin",
+    zone_source: "country",
+    country_code: "DE",
+    zone_options: [],
+    recipient_now: new Date(NOW).toISOString(),
+    advice_now: ["after working hours", "weekend"],
+    recommended_at: "2026-11-30T08:00:00Z",
+    recommended_reasons: ["after working hours", "weekend"],
+  };
+
+  it("shows the professor's time, the advice and both send choices", async () => {
+    const posts: (string | undefined)[] = [];
+    const server: Server = {
+      sends: [],
+      allowance: { plan: "free", daily_cap: 20, day_left: 20 },
+      timing: TIMING,
+      onSend: (body) => {
+        posts.push(body.when);
+        return json(record({ send_after: "2026-11-30T08:00:00Z" }), 202);
+      },
+    };
+    serve(server);
+    panel();
+    await flush();
+
+    expect(screen.getByText(`Professor’s local time: ${formatZoned(new Date(NOW), "Europe/Berlin")} (Europe/Berlin).`)).toBeVisible();
+    expect(screen.getByTestId("send-advice")).toHaveTextContent("Not ideal right now: after working hours; weekend. You can still send now.");
+    expect(screen.getByRole("button", { name: "Send now" })).toBeEnabled();
+    const later = screen.getByRole("button", { name: `Send at ${bothZones("2026-11-30T08:00:00Z", "Europe/Berlin")}` });
+
+    fireEvent.click(later);
+    await flush();
+    await flush();
+    expect(posts).toEqual(["recommended"]);
+  });
+
+  it("shows a scheduled send with both zones and a cancel button, without ticking", async () => {
+    serve({
+      sends: [record({ send_after: "2026-11-30T08:00:00Z" })],
+      allowance: { plan: "free", daily_cap: 20, day_left: 19 },
+      timing: TIMING,
+    });
+    panel();
+    await flush();
+    await flush();
+
+    expect(screen.getByRole("status")).toHaveTextContent(`Scheduled for ${bothZones("2026-11-30T08:00:00Z", "Europe/Berlin")}. You can cancel it until then.`);
+    expect(screen.getByRole("button", { name: "Cancel scheduled send" })).toBeVisible();
+    expect(screen.queryByTestId("send-countdown")).toBeNull();
+  });
+
+  it("asks once for the timezone in a multi-zone country", async () => {
+    const server: Server = {
+      sends: [],
+      allowance: { plan: "free", daily_cap: 20, day_left: 20 },
+      timing: { ...TIMING, zone: null, zone_source: null, country_code: "US", zone_options: ["America/New_York", "America/Los_Angeles"], recipient_now: null, advice_now: [], recommended_at: null },
+    };
+    serve(server);
+    panel();
+    await flush();
+    expect(screen.getByRole("button", { name: "Send this email" })).toBeEnabled(); // send now still works
+
+    fireEvent.change(screen.getByLabelText("Professor’s timezone"), { target: { value: "America/Los_Angeles" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save timezone" }));
+    await flush();
+    await flush();
+
+    expect(screen.queryByLabelText("Professor’s timezone")).toBeNull();
+    expect(screen.getByText(/America\/Los_Angeles/)).toBeVisible();
   });
 });
 
@@ -318,8 +427,19 @@ describe("send copy", () => {
     [{ status: "failed", error_code: "gmail_reauth_needed" }, "reconnect this Gmail account"],
     [{ status: "failed", error_code: "gmail_service_misconfigured" }, "operator has been alerted"],
     [{ status: "failed", error_code: "something_new" }, "Not sent. Try again."],
+    [{ status: "paused", error_code: "gmail_reauth_needed" }, "Paused. Google asked you to reconnect"],
+    [{ status: "queued", hold_reason: "university_cap" }, "at most 5 emails per university per day."],
+    [{ status: "queued", hold_reason: "spacing" }, "at least 90 seconds apart"],
   ] as const)("describes %o", (overrides, text) => {
     expect(describeSend(record(overrides as Partial<SendRecord>), NOW)).toContain(text);
+  });
+
+  it("shows a hold's release time in both zones when the professor's zone is known", () => {
+    const held = record({ hold_reason: "university_cap", send_after: "2026-12-02T08:00:00Z" });
+    expect(describeSend(held, NOW, "Europe/Berlin")).toBe(
+      `Held until ${bothZones("2026-12-02T08:00:00Z", "Europe/Berlin")}: at most 5 emails per university per day. You can still cancel.`,
+    );
+    expect(describeSend(held, NOW)).toContain(`${formatZoned("2026-12-02T08:00:00Z")} your time`);
   });
 
   it("describes API errors without raw codes", () => {

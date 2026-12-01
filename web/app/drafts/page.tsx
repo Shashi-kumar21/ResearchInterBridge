@@ -25,6 +25,9 @@ export default function DraftsPage() {
         <noscript>
           <p className="alert">This page needs JavaScript to load your drafts through the API.</p>
         </noscript>
+        <p className="hint">
+          Writing to several professors? <a href="/drafts/review">Review and approve several drafts at once</a>.
+        </p>
         <DraftStudio />
       </main>
     </>

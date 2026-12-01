@@ -94,6 +94,11 @@ OAUTH_RULE = RateLimitRule(name="gmail.oauth", limit=20, window_seconds=600)
 SEND_RULE = RateLimitRule(name="email.send", limit=30, window_seconds=600)
 
 
+#: Batch calls (generate, approve, send) per account, so a script cannot loop
+#: batches (QA point 6 on the batch plan). Per-send caps still apply inside.
+BATCH_RULE = RateLimitRule(name="draft.batch", limit=10, window_seconds=600)
+
+
 def user_subject(user_id: int) -> str:
     """The rate-limit client key for a signed-in account."""
 
