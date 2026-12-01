@@ -400,11 +400,13 @@ export function BatchReview() {
                       className="button button-quiet"
                       disabled={busy}
                       aria-label={`${out ? "Include" : "Exclude"} ${item.professor} ${out ? "in" : "from"} this batch`}
-                      onClick={() =>
+                      onClick={() => {
                         setExcluded((current) =>
                           out ? current.filter((id) => id !== item.draft_id) : [...current, item.draft_id],
-                        )
-                      }
+                        );
+                        // The dry run must always match what would be scheduled (QA nit on #72).
+                        setPreview(null);
+                      }}
                     >
                       {out ? "Include" : "Exclude"}
                     </button>
