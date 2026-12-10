@@ -20,6 +20,7 @@ from .. import (
     gmail_oauth,
     matching,
     parsing,
+    plans,
     profiles,
     ratelimit,
     recommendations,
@@ -211,7 +212,6 @@ SEND_STATUS_CODES: dict[str, int] = {
     "send_outcome_unknown": status.HTTP_409_CONFLICT,
     "send_already_undone": status.HTTP_409_CONFLICT,
     "too_late": status.HTTP_409_CONFLICT,
-    "send_limit_hour": status.HTTP_429_TOO_MANY_REQUESTS,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
     "send_limit_global": status.HTTP_429_TOO_MANY_REQUESTS,
 }
@@ -1940,6 +1940,7 @@ def send_email_draft(
         user_id=account.user_id,
         draft_id=draft_id,
         confirm_resend=payload.confirm_resend,
+        limits=plans.limits_for(connection, settings, user_id=account.user_id),
     )
     return _send_out(send)
 
@@ -1949,17 +1950,26 @@ def list_draft_sends(
     draft_id: Annotated[int, Path(ge=1)],
     account: CurrentAccount,
     connection: Connection,
+    settings: SettingsDep,
     response: Response,
 ) -> SendListOut:
     response.headers["Cache-Control"] = "no-store"
     drafts_service.get_draft(connection, user_id=account.user_id, draft_id=draft_id)
-    left = sends.allowance(connection, user_id=account.user_id)
+    left = sends.allowance(
+        connection,
+        user_id=account.user_id,
+        limits=plans.limits_for(connection, settings, user_id=account.user_id),
+    )
     return SendListOut(
         sends=[
             _send_out(item)
             for item in sends.for_draft(connection, user_id=account.user_id, draft_id=draft_id)
         ],
-        allowance=SendAllowanceOut(hour_left=left.hour_left, day_left=left.day_left),
+        allowance=SendAllowanceOut(
+            plan=left.plan,  # type: ignore[arg-type]
+            daily_cap=left.daily_cap,
+            day_left=left.day_left,
+        ),
     )
 
 

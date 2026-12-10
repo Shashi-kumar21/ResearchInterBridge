@@ -1079,3 +1079,69 @@ deletion; account choice on drafts; the settings screen.
 
   10d also adds the send and undo routes.
 * 10e: the web screens.
+
+## ADR-029 — Free sending plans, advisory send timing, country-default timezones
+
+**Status:** accepted 2026-11-30 · **Decided by:** Owner (options and recommendation by Dev; build-in points from QA) · **Spec:** `task.md` §3.11, §14.3, §15 (amended)
+
+**Options and decisions (Owner, 2026-11-30):**
+
+1. Order: (a) finish the Phase 10 sending rules (§3.11, §14.3), then batch
+   approval (§3.9), then Phase 11; (b) batch approval first; (c) Phase 11
+   first. **Chosen: (a).**
+2. Daily caps. The Owner asked for plans: "free up to 20 per day and next
+   up to 50 per day, later we can change it". §15 requires free access, so:
+   * (a) free tiers, with the higher one earned;
+   * (b) a paid plan;
+   * (c) Owner-assigned only.
+
+   **Chosen: (a).**
+   * **Free:** 20 per day.
+   * **Established:** 50 per day.
+   * Both are configurable, with a hard limit of 50.
+
+   This replaces ADR-028's 10 per day and 3 per hour. Established is granted
+   by the Owner (`plan-grant` CLI). Automatic promotion is built but stays
+   off (`RIB_PLAN_AUTO_PROMOTION`) until Phase 11 can detect bounces,
+   complaints and stop requests (QA point 1). Until then, "no problems"
+   would be true for everyone.
+3. Timezone:
+   * (a) the country default for single-timezone countries, with the
+     student confirming it once per university otherwise;
+   * (b) the student always confirms;
+   * (c) only from source pages.
+
+   **Chosen: (a).**
+4. Send timing:
+   * (a) the window and December enforced, holidays as advice;
+   * (b) everything as advice;
+   * (c) everything enforced.
+
+   **Chosen: (b).** The recipient-local Mon–Fri 09:00–17:00 window, December
+   and holidays are recommendations. The app proposes the next good slot,
+   and the student may send now. This amends §15. The 5-per-university daily
+   cap stays enforced.
+
+**Rules (10f, `plans.py`, migration 23):**
+
+* `user_plans` holds one row per student (no row means `free`), and cascades
+  on account deletion. The plan appears in the account export.
+* `plans.limits_for()` returns the student's daily cap and the global cap
+  (`RIB_SEND_GLOBAL_DAILY`, default 500). `sends.queue()` checks both in the
+  same `BEGIN IMMEDIATE` as the insert.
+* Start-up validates the plan caps: between 1 and 50, and Free no higher than
+  Established.
+
+**Next (10g to 10j):**
+
+* 10g:
+  * per-account warm-up (the minimum of the plan cap and the warm-up step);
+  * 90 s spacing with jitter seeded by (account, date);
+  * the enforced 5-per-university cap, counted on the send day, with a
+    non-spinning re-queue and a clear "held until" time;
+  * a `paused` status (table rebuild, kept in the live index).
+* 10h: timezones (tzdata) and recommended slots (`holidays`, loaded per
+  country), with "Send at recommended time" and cancel.
+* 10i: the suppression list.
+* 10j: the web screens.
+

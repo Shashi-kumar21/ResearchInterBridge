@@ -36,7 +36,7 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 
 interface Server {
   sends: SendRecord[];
-  allowance: { hour_left: number; day_left: number };
+  allowance: { plan: "free" | "established"; daily_cap: number; day_left: number };
   onSend?: (body: { confirm_resend: boolean }) => Response;
 }
 
@@ -54,7 +54,7 @@ function serve(server: Server) {
       }
       const created = record();
       server.sends = [created, ...server.sends];
-      server.allowance = { hour_left: server.allowance.hour_left - 1, day_left: server.allowance.day_left - 1 };
+      server.allowance = { ...server.allowance, day_left: server.allowance.day_left - 1 };
       return Promise.resolve(json(created, 202));
     }
     if (/\/api\/sends\/\d+$/.test(url) && method === "DELETE") {
@@ -108,7 +108,7 @@ afterEach(() => {
 
 describe("SendPanel", () => {
   it("renders nothing for an unapproved draft that was never sent", async () => {
-    serve({ sends: [], allowance: { hour_left: 3, day_left: 10 } });
+    serve({ sends: [], allowance: { plan: "free", daily_cap: 20, day_left: 10 } });
     const { container } = render(
       <SendPanel draftId={5} approvedVersion={null} locked={false} onStatus={() => undefined} onSignedOut={() => undefined} />,
     );
@@ -118,11 +118,11 @@ describe("SendPanel", () => {
   });
 
   it("shows the sends left, queues with a local countdown and fetches the status after the window", async () => {
-    const server: Server = { sends: [], allowance: { hour_left: 3, day_left: 10 } };
+    const server: Server = { sends: [], allowance: { plan: "free", daily_cap: 20, day_left: 10 } };
     serve(server);
     const onStatus = panel();
     await flush();
-    expect(screen.getByText("You can send 3 more this hour and 10 more today.")).toBeVisible();
+    expect(screen.getByText(/You can send 10 more today \(Free plan: 20 a day, always free\)/)).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Send this email" }));
     await flush();
@@ -166,7 +166,7 @@ describe("SendPanel", () => {
   it("re-checks at most three times while still queued, then offers Check status (QA n1 on #64)", async () => {
     const server: Server = {
       sends: [record({ send_after: new Date(NOW + 2_000).toISOString() })],
-      allowance: { hour_left: 2, day_left: 9 },
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
     };
     serve(server);
     panel();
@@ -200,7 +200,7 @@ describe("SendPanel", () => {
   it("checks a row that is already sending when the panel opens", async () => {
     const server: Server = {
       sends: [record({ status: "sending", send_after: new Date(NOW - 10_000).toISOString() })],
-      allowance: { hour_left: 2, day_left: 9 },
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
     };
     serve(server);
     panel();
@@ -218,7 +218,7 @@ describe("SendPanel", () => {
   });
 
   it("undoes a queued send", async () => {
-    serve({ sends: [record()], allowance: { hour_left: 2, day_left: 9 } });
+    serve({ sends: [record()], allowance: { plan: "free", daily_cap: 20, day_left: 9 } });
     panel();
     await flush();
 
@@ -234,7 +234,7 @@ describe("SendPanel", () => {
     const posts: boolean[] = [];
     const server: Server = {
       sends: [record({ status: "unknown", error_code: "gmail_outcome_unknown" })],
-      allowance: { hour_left: 2, day_left: 9 },
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
       onSend: (body) => {
         posts.push(body.confirm_resend);
         return body.confirm_resend
@@ -261,7 +261,7 @@ describe("SendPanel", () => {
     const posts: boolean[] = [];
     serve({
       sends: [record({ status: "unknown" })],
-      allowance: { hour_left: 2, day_left: 9 },
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
       onSend: (body) => {
         posts.push(body.confirm_resend);
         return json({ error: { code: "send_outcome_unknown", message: "x" } }, 409);
@@ -281,8 +281,8 @@ describe("SendPanel", () => {
   it("shows a cap error with the time sending is possible again", async () => {
     serve({
       sends: [],
-      allowance: { hour_left: 1, day_left: 9 },
-      onSend: () => json({ error: { code: "send_limit_hour", message: "x" } }, 429, { "Retry-After": "600" }),
+      allowance: { plan: "free", daily_cap: 20, day_left: 9 },
+      onSend: () => json({ error: { code: "send_limit_day", message: "x" } }, 429, { "Retry-After": "600" }),
     });
     panel();
     await flush();
@@ -292,17 +292,17 @@ describe("SendPanel", () => {
     await flush();
 
     const at = formatClock(new Date(NOW + 600_000));
-    expect(screen.getByRole("alert")).toHaveTextContent(`hourly limit. You can send again at ${at}.`);
+    expect(screen.getByRole("alert")).toHaveTextContent(`daily sending limit. You can send again at ${at}.`);
   });
 
   it("disables Send when a cap is reached or the editor is locked", async () => {
-    serve({ sends: [], allowance: { hour_left: 0, day_left: 7 } });
+    serve({ sends: [], allowance: { plan: "free", daily_cap: 20, day_left: 0 } });
     panel();
     await flush();
     expect(screen.getByRole("button", { name: "Send this email" })).toBeDisabled();
     cleanup();
 
-    serve({ sends: [], allowance: { hour_left: 3, day_left: 10 } });
+    serve({ sends: [], allowance: { plan: "free", daily_cap: 20, day_left: 10 } });
     panel({ locked: true });
     await flush();
     expect(screen.getByRole("button", { name: "Send this email" })).toBeDisabled();

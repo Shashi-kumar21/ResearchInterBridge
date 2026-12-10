@@ -753,7 +753,8 @@ class SendOut(BaseModel):
 
 
 class SendAllowanceOut(BaseModel):
-    hour_left: int
+    plan: Literal["free", "established"]
+    daily_cap: int
     day_left: int
 
 

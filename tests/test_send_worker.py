@@ -357,7 +357,7 @@ def test_send_list_and_undo_routes(api: tuple[TestClient, int]) -> None:
 
     listing = client.get(f"/api/drafts/{draft_id}/sends").json()
     assert [s["id"] for s in listing["sends"]] == [body["id"]]
-    assert listing["allowance"] == {"hour_left": 2, "day_left": 9}
+    assert listing["allowance"] == {"plan": "free", "daily_cap": 20, "day_left": 19}
 
     undone = client.delete(f"/api/sends/{body['id']}")
     assert undone.status_code == 200 and undone.json()["status"] == "cancelled"
@@ -382,12 +382,19 @@ def test_the_send_cap_returns_429_with_retry_after(
     api: tuple[TestClient, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, draft_id = api
-    monkeypatch.setattr(sends, "USER_HOURLY_CAP", 0)
+    with db.session(Path(client.app.state.settings.database_path)) as connection:  # type: ignore[attr-defined]
+        for index in range(20):
+            connection.execute(
+                "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
+                "message_id, status, send_after, created_at, updated_at) "
+                "VALUES (1, ?, 1, ?, ?, 'sent', ?, ?, ?)",
+                (draft_id, f"h{index}", f"<m{index}@x>", *(sends.utc_iso(datetime.now(UTC)),) * 3),
+            )
 
     refused = client.post(f"/api/drafts/{draft_id}/send", json={})
 
     assert refused.status_code == 429
-    assert refused.json()["error"]["code"] == "send_limit_hour"
+    assert refused.json()["error"]["code"] == "send_limit_day"
     assert int(refused.headers["Retry-After"]) >= 1
 
 

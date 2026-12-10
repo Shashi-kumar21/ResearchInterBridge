@@ -166,57 +166,54 @@ def test_another_students_draft_cannot_be_queued(
 # --------------------------------------------------------------------------- #
 
 
-def test_the_hourly_and_daily_caps_count_live_sends_only(
+def test_the_plan_daily_cap_counts_live_sends_only(
     connection: sqlite3.Connection, tmp_path: Path
 ) -> None:
-    targets = professors(connection, 12)
+    targets = professors(connection, 5)
     user = student(connection, tmp_path)
     gmail(connection, user, "sub-cap")
     draft_ids = [approved(connection, tmp_path, user=user, faculty=f)[1] for f in targets]
+    limits = sends.Limits(plan="free", user_daily=3, global_daily=500)
 
     for draft_id in draft_ids[:3]:
-        sends.queue(connection, user_id=user, draft_id=draft_id, now=NOW)
-    assert sends.allowance(connection, user_id=user, now=NOW) == sends.Allowance(0, 7)
+        sends.queue(connection, user_id=user, draft_id=draft_id, now=NOW, limits=limits)
+    assert sends.allowance(connection, user_id=user, now=NOW, limits=limits) == sends.Allowance(
+        plan="free", daily_cap=3, day_left=0
+    )
     with pytest.raises(SendError) as excinfo:
-        sends.queue(connection, user_id=user, draft_id=draft_ids[3], now=NOW)
-    assert excinfo.value.code == "send_limit_hour"
-    assert excinfo.value.retry_after == 3601
+        sends.queue(connection, user_id=user, draft_id=draft_ids[3], now=NOW, limits=limits)
+    assert excinfo.value.code == "send_limit_day"
+    assert excinfo.value.retry_after == 86401
 
-    # A cancelled send frees its slot; a failed one too.
+    # A cancelled send frees its slot.
     first = sends.for_draft(connection, user_id=user, draft_id=draft_ids[0])[0]
     sends.cancel(connection, user_id=user, send_id=first.id, now=NOW)
-    sends.queue(connection, user_id=user, draft_id=draft_ids[3], now=NOW)
+    sends.queue(connection, user_id=user, draft_id=draft_ids[3], now=NOW, limits=limits)
 
-    later = NOW
-    for draft_id in draft_ids[4:11]:
-        later += timedelta(hours=1, seconds=1)
-        if sends.allowance(connection, user_id=user, now=later).day_left == 0:
-            break
-        sends.queue(connection, user_id=user, draft_id=draft_id, now=later)
-    with pytest.raises(SendError) as excinfo:
-        sends.queue(connection, user_id=user, draft_id=draft_ids[11], now=later + HOUR_PLUS)
-    assert excinfo.value.code == "send_limit_day"
-    assert 0 < (excinfo.value.retry_after or 0) <= 86400
+    # The rolling window frees slots a day later.
+    later = NOW + timedelta(days=1, seconds=1)
+    sends.queue(connection, user_id=user, draft_id=draft_ids[4], now=later, limits=limits)
 
 
-HOUR_PLUS = timedelta(hours=1, seconds=1)
+def test_the_default_limits_are_the_free_plan() -> None:
+    assert sends.Limits(plan="free", user_daily=20, global_daily=500) == sends.DEFAULT_LIMITS
 
 
 def test_the_global_cap_applies_across_students(
     connection: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sends, "GLOBAL_DAILY_CAP", 2)
+    limits = sends.Limits(global_daily=2)
     a, first = approved(connection, tmp_path)
     b_faculty = professors(connection, 2)
-    sends.queue(connection, user_id=a, draft_id=first, now=NOW)
+    sends.queue(connection, user_id=a, draft_id=first, now=NOW, limits=limits)
     b = student(connection, tmp_path, email="ravi@example.edu")
     gmail(connection, b, "sub-ravi")
     _, second = approved(connection, tmp_path, user=b, faculty=b_faculty[0])
     _, third = approved(connection, tmp_path, user=b, faculty=b_faculty[1])
-    sends.queue(connection, user_id=b, draft_id=second, now=NOW)
+    sends.queue(connection, user_id=b, draft_id=second, now=NOW, limits=limits)
 
     with pytest.raises(SendError) as excinfo:
-        sends.queue(connection, user_id=b, draft_id=third, now=NOW)
+        sends.queue(connection, user_id=b, draft_id=third, now=NOW, limits=limits)
 
     assert excinfo.value.code == "send_limit_global"
 
@@ -224,7 +221,7 @@ def test_the_global_cap_applies_across_students(
 def test_parallel_queues_cannot_pass_the_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sends, "USER_HOURLY_CAP", 1)
+    limits = sends.Limits(user_daily=1)
     path = tmp_path / "app.db"
     with db.session(path) as connection:
         db.apply_migrations(connection)
@@ -240,7 +237,7 @@ def test_parallel_queues_cannot_pass_the_cap(
         with db.session(path) as conn:
             barrier.wait()
             try:
-                sends.queue(conn, user_id=user, draft_id=draft_id, now=NOW)
+                sends.queue(conn, user_id=user, draft_id=draft_id, now=NOW, limits=limits)
                 outcomes.append("queued")
             except SendError as exc:
                 outcomes.append(exc.code)

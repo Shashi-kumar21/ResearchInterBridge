@@ -13,6 +13,7 @@ import {
   listDraftSends,
   sendDraft,
   undoSend,
+  type SendList,
   type SendRecord,
   type SendStatus,
 } from "@/lib/api";
@@ -35,7 +36,7 @@ interface Props {
 
 export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSignedOut }: Props) {
   const [sends, setSends] = useState<readonly SendRecord[]>([]);
-  const [allowance, setAllowance] = useState<{ hour_left: number; day_left: number } | null>(null);
+  const [allowance, setAllowance] = useState<SendList["allowance"] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -148,7 +149,7 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
     latest !== null &&
     latest.version_no === approvedVersion &&
     (latest.status === "queued" || latest.status === "sending" || latest.status === "sent");
-  const capped = allowance !== null && (allowance.hour_left === 0 || allowance.day_left === 0);
+  const capped = allowance !== null && allowance.day_left === 0;
   const canSend = approvedVersion !== null && !live;
   const countdown = latest?.status === "queued" ? secondsUntil(latest.send_after, now) : 0;
   // The bounded checks are used up and it is still not settled: offer a manual check.
@@ -214,7 +215,8 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
         <>
           {allowance ? (
             <p className="hint">
-              You can send {allowance.hour_left} more this hour and {allowance.day_left} more today.
+              You can send {allowance.day_left} more today ({allowance.plan === "established" ? "Established" : "Free"}{" "}
+              plan: {allowance.daily_cap} a day, always free).
             </p>
           ) : null}
           <div className="button-row">
@@ -231,7 +233,7 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
             After you click Send you have 60 seconds to undo. Every check runs again just before it
             goes out.
           </p>
-          {capped ? <p className="hint">You have reached a sending limit; try again later.</p> : null}
+          {capped ? <p className="hint">You have reached today’s limit for your plan; try again tomorrow.</p> : null}
         </>
       ) : null}
     </section>

@@ -75,10 +75,8 @@ export function describeSendError(error: unknown, nowMs: number = Date.now()): s
   const at = error.retryAfterSeconds ? formatClock(new Date(nowMs + error.retryAfterSeconds * 1000)) : null;
   const when = at ? ` You can send again at ${at}.` : " Try again later.";
   switch (error.code) {
-    case "send_limit_hour":
-      return `You have sent 3 emails in the last hour, the hourly limit.${when}`;
     case "send_limit_day":
-      return `You have sent 10 emails in the last 24 hours, the daily limit.${when}`;
+      return `You have reached your plan’s daily sending limit.${when}`;
     case "send_limit_global":
       return `The service has reached today’s sending limit.${when}`;
     case "rate_limited":
