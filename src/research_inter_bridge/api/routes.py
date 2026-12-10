@@ -212,6 +212,7 @@ SEND_STATUS_CODES: dict[str, int] = {
     "send_outcome_unknown": status.HTTP_409_CONFLICT,
     "send_already_undone": status.HTTP_409_CONFLICT,
     "too_late": status.HTTP_409_CONFLICT,
+    "send_not_paused": status.HTTP_409_CONFLICT,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
     "send_limit_global": status.HTTP_429_TOO_MANY_REQUESTS,
 }
@@ -1906,6 +1907,7 @@ def _send_out(send: sends.Send) -> SendOut:
         send_after=send.send_after,
         attempts=send.attempts,
         error_code=send.error_code,
+        hold_reason=send.hold_reason,
         created_at=send.created_at,
         updated_at=send.updated_at,
     )
@@ -1940,7 +1942,7 @@ def send_email_draft(
         user_id=account.user_id,
         draft_id=draft_id,
         confirm_resend=payload.confirm_resend,
-        limits=plans.limits_for(connection, settings, user_id=account.user_id),
+        limits=plans.limits_for(connection, settings, user_id=account.user_id, promote=True),
     )
     return _send_out(send)
 
@@ -1981,3 +1983,13 @@ def undo_send(
 
     _check_send_budget(connection, account.user_id)
     return _send_out(sends.cancel(connection, user_id=account.user_id, send_id=send_id))
+
+
+@router.post("/sends/{send_id}/resume", response_model=SendOut, tags=["sending"])
+def resume_send(
+    send_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> SendOut:
+    """Re-queue a paused send (after reconnecting), with a fresh undo window."""
+
+    _check_send_budget(connection, account.user_id)
+    return _send_out(sends.resume(connection, user_id=account.user_id, send_id=send_id))

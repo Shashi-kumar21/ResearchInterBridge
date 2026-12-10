@@ -183,14 +183,15 @@ def test_the_plan_daily_cap_counts_live_sends_only(
     with pytest.raises(SendError) as excinfo:
         sends.queue(connection, user_id=user, draft_id=draft_ids[3], now=NOW, limits=limits)
     assert excinfo.value.code == "send_limit_day"
-    assert excinfo.value.retry_after == 86401
+    # Caps count on the planned UTC day: free again at midnight after NOW + 60 s.
+    assert excinfo.value.retry_after == 12 * 3600 - 60 + 1
 
     # A cancelled send frees its slot.
     first = sends.for_draft(connection, user_id=user, draft_id=draft_ids[0])[0]
     sends.cancel(connection, user_id=user, send_id=first.id, now=NOW)
     sends.queue(connection, user_id=user, draft_id=draft_ids[3], now=NOW, limits=limits)
 
-    # The rolling window frees slots a day later.
+    # The next UTC day has a fresh allowance.
     later = NOW + timedelta(days=1, seconds=1)
     sends.queue(connection, user_id=user, draft_id=draft_ids[4], now=later, limits=limits)
 

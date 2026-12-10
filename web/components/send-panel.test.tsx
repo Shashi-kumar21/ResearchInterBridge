@@ -318,6 +318,9 @@ describe("send copy", () => {
     [{ status: "failed", error_code: "gmail_reauth_needed" }, "reconnect this Gmail account"],
     [{ status: "failed", error_code: "gmail_service_misconfigured" }, "operator has been alerted"],
     [{ status: "failed", error_code: "something_new" }, "Not sent. Try again."],
+    [{ status: "paused", error_code: "gmail_reauth_needed" }, "Paused. Google asked you to reconnect"],
+    [{ status: "queued", hold_reason: "university_cap" }, "at most 5 emails per university per day."],
+    [{ status: "queued", hold_reason: "spacing" }, "at least 90 seconds apart"],
   ] as const)("describes %o", (overrides, text) => {
     expect(describeSend(record(overrides as Partial<SendRecord>), NOW)).toContain(text);
   });

@@ -166,7 +166,7 @@ def test_a_change_during_the_undo_window_cancels_the_send(
     assert google.calls == []
 
 
-def test_a_flagged_account_or_unverified_recipient_cancels_at_send_time(
+def test_a_flagged_account_pauses_the_send_at_claim_time(
     connection: sqlite3.Connection, tmp_path: Path, now: datetime
 ) -> None:
     user, draft_id, send = queued(connection, tmp_path, now)
@@ -178,7 +178,7 @@ def test_a_flagged_account_or_unverified_recipient_cancels_at_send_time(
 
     run(connection, tmp_path, now + LATER, FakeGoogle())
 
-    assert status_of(connection, send.id)[:2] == ("cancelled", "send_reauth_needed")
+    assert status_of(connection, send.id)[:2] == ("paused", "send_reauth_needed")
 
 
 def test_retries_back_off_recheck_each_time_and_stop_after_three_attempts(
@@ -232,14 +232,14 @@ def test_an_unknown_outcome_is_never_retried_and_needs_confirmation_to_resend(
     assert again.status == "queued" and again.id != send.id
 
 
-def test_a_reauth_failure_fails_the_send_and_flags_the_account(
+def test_a_reauth_failure_pauses_the_send_and_flags_the_account(
     connection: sqlite3.Connection, tmp_path: Path, now: datetime
 ) -> None:
     user, draft_id, send = queued(connection, tmp_path, now)
 
     run(connection, tmp_path, now + LATER, FakeGoogle(token=(400, {"error": "invalid_grant"})))
 
-    assert status_of(connection, send.id)[:2] == ("failed", "gmail_reauth_needed")
+    assert status_of(connection, send.id)[:2] == ("paused", "gmail_reauth_needed")
     account_id = drafts.get_draft(
         connection, user_id=user, draft_id=draft_id
     ).current.sender_account_id

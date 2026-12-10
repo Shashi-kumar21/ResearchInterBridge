@@ -1064,7 +1064,7 @@ export function isGoogleAuthorizationUrl(url: string): boolean {
 // sending (Phase 10, ADR-028)
 // --------------------------------------------------------------------------- //
 
-export type SendStatus = "queued" | "sending" | "sent" | "failed" | "cancelled" | "unknown";
+export type SendStatus = "queued" | "sending" | "sent" | "failed" | "cancelled" | "unknown" | "paused";
 
 /** One send attempt. Ids, status and times only; the text stays in the draft. */
 export interface SendRecord {
@@ -1075,6 +1075,8 @@ export interface SendRecord {
   readonly send_after: string;
   readonly attempts: number;
   readonly error_code: string | null;
+  /** Why a due send is waiting: spacing, account_ceiling or university_cap. */
+  readonly hold_reason?: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -1098,6 +1100,11 @@ export function sendDraft(draftId: number, confirmResend = false): Promise<SendR
 
 export function listDraftSends(draftId: number): Promise<SendList> {
   return request<SendList>(`/api/drafts/${draftId}/sends`);
+}
+
+/** Re-queue a paused send after the account is reconnected. */
+export function resumeSend(sendId: number): Promise<SendRecord> {
+  return request<SendRecord>(`/api/sends/${sendId}/resume`, { method: "POST" });
 }
 
 export function undoSend(sendId: number): Promise<SendRecord> {
