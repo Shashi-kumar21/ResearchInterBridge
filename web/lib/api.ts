@@ -1027,6 +1027,42 @@ export interface EmailAccount {
   readonly connected_at: string;
   /** Google refused the stored token: reconnect before sending from it. */
   readonly needs_reauth: boolean;
+  /** Warm-up day 1-7 while ramping; null once fully warmed up (Phase 10g). */
+  readonly warmup_day?: number | null;
+  /** Emails this account may send in 24 hours right now. */
+  readonly daily_ceiling?: number;
+  readonly sent_last_24h?: number;
+  /** Sends paused because of this account (reconnect, then resume all). */
+  readonly paused_sends?: number;
+}
+
+/** Re-queue every paused send from this account (after reconnecting). */
+export function resumeAccountSends(accountId: number): Promise<{ readonly resumed: number }> {
+  return request<{ readonly resumed: number }>(`/api/email-accounts/${accountId}/resume`, {
+    method: "POST",
+  });
+}
+
+export interface SuppressionEntry {
+  readonly address: string;
+  readonly reason: "opt_out" | "rejection" | "not_interested";
+  readonly created_at: string;
+}
+
+export function listSuppressions(): Promise<{ readonly entries: readonly SuppressionEntry[] }> {
+  return request<{ readonly entries: readonly SuppressionEntry[] }>("/api/suppressions");
+}
+
+export function addSuppression(address: string): Promise<SuppressionEntry> {
+  return request<SuppressionEntry>("/api/suppressions", { method: "POST", body: { address } });
+}
+
+/** Remove your own manual opt-out; entries from professors' replies are permanent. */
+export function removeSuppression(address: string): Promise<{ readonly entries: readonly SuppressionEntry[] }> {
+  return request<{ readonly entries: readonly SuppressionEntry[] }>("/api/suppressions/remove", {
+    method: "POST",
+    body: { address },
+  });
 }
 
 export interface EmailAccountList {

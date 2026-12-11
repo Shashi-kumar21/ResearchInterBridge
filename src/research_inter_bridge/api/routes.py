@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, Path, Query, Request, Response, UploadFile, status
@@ -26,6 +26,7 @@ from .. import (
     ratelimit,
     recommendations,
     send_timing,
+    sendpolicy,
     sends,
     suppression,
 )
@@ -119,6 +120,7 @@ from .schemas import (
     PublicationDetailOut,
     PublicationOut,
     RegisterRequest,
+    ResumeAllOut,
     SendAllowanceOut,
     SendListOut,
     SendOut,
@@ -133,6 +135,7 @@ from .schemas import (
     SnapshotOut,
     SuppressionListOut,
     SuppressionOut,
+    SuppressionRemoveRequest,
     SuppressionRequest,
     TimezoneRequest,
 )
@@ -224,6 +227,8 @@ SEND_STATUS_CODES: dict[str, int] = {
     "send_timezone_needed": status.HTTP_409_CONFLICT,
     "recipient_suppressed": status.HTTP_409_CONFLICT,
     "invalid_suppression": status.HTTP_400_BAD_REQUEST,
+    "suppression_missing": status.HTTP_404_NOT_FOUND,
+    "suppression_permanent": status.HTTP_409_CONFLICT,
     "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
     "invalid_timezone": status.HTTP_400_BAD_REQUEST,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1797,7 +1802,19 @@ def withdraw_email_draft_approval(
 # --------------------------------------------------------------------------- #
 
 
-def _email_account_out(account: email_accounts.ConnectedAccount) -> EmailAccountOut:
+def _email_account_out(
+    account: email_accounts.ConnectedAccount,
+    connection: sqlite3.Connection | None = None,
+    user_id: int | None = None,
+    plan_cap: int = 20,
+) -> EmailAccountOut:
+    usage = (
+        sendpolicy.account_usage(
+            connection, account_id=account.id, plan_cap=plan_cap, now=datetime.now(UTC)
+        )
+        if connection is not None
+        else None
+    )
     return EmailAccountOut(
         id=account.id,
         provider="gmail",
@@ -1806,6 +1823,12 @@ def _email_account_out(account: email_accounts.ConnectedAccount) -> EmailAccount
         scopes=list(account.scopes),
         connected_at=account.connected_at,
         needs_reauth=account.needs_reauth,
+        warmup_day=usage.warmup_day if usage else None,
+        daily_ceiling=usage.ceiling if usage else plan_cap,
+        sent_last_24h=usage.sent_last_24h if usage else 0,
+        paused_sends=sends.paused_count(connection, user_id=user_id, account_id=account.id)
+        if connection is not None and user_id is not None
+        else 0,
     )
 
 
@@ -1819,8 +1842,12 @@ def list_email_accounts(
 ) -> EmailAccountListOut:
     response.headers["Cache-Control"] = "no-store"
     accounts = email_accounts.list_accounts(connection, user_id=account.user_id)
+    plan_cap = plans.limits_for(connection, settings, user_id=account.user_id).user_daily
     return EmailAccountListOut(
-        accounts=[_email_account_out(item) for item in accounts], enabled=settings.gmail_enabled
+        accounts=[
+            _email_account_out(item, connection, account.user_id, plan_cap) for item in accounts
+        ],
+        enabled=settings.gmail_enabled,
     )
 
 
@@ -2094,3 +2121,31 @@ def add_suppression(
     _check_send_budget(connection, account.user_id)
     entry = suppression.add(connection, user_id=account.user_id, address=payload.address)
     return SuppressionOut(address=entry.address, reason=entry.reason, created_at=entry.created_at)  # type: ignore[arg-type]
+
+
+@router.post("/suppressions/remove", response_model=SuppressionListOut, tags=["sending"])
+def remove_suppression(
+    payload: SuppressionRemoveRequest, account: CurrentAccount, connection: Connection
+) -> SuppressionListOut:
+    """Remove your own manual opt-out. Entries from professors' replies are permanent."""
+
+    _check_send_budget(connection, account.user_id)
+    suppression.remove_opt_out(connection, user_id=account.user_id, address=payload.address)
+    return SuppressionListOut(
+        entries=[
+            SuppressionOut(address=e.address, reason=e.reason, created_at=e.created_at)  # type: ignore[arg-type]
+            for e in suppression.entries(connection, user_id=account.user_id)
+        ]
+    )
+
+
+@router.post("/email-accounts/{account_id}/resume", response_model=ResumeAllOut, tags=["sending"])
+def resume_account_sends(
+    account_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> ResumeAllOut:
+    """Re-queue every paused send from this account (after reconnecting)."""
+
+    _check_send_budget(connection, account.user_id)
+    return ResumeAllOut(
+        resumed=sends.resume_account(connection, user_id=account.user_id, account_id=account_id)
+    )

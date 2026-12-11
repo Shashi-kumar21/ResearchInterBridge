@@ -305,6 +305,57 @@ def resume(
     return _row_to_send(row)
 
 
+def paused_count(connection: sqlite3.Connection, *, user_id: int, account_id: int) -> int:
+    return int(
+        connection.execute(
+            "SELECT COUNT(*) FROM email_sends WHERE user_id = ? AND sender_account_id = ? "
+            "AND status = 'paused'",
+            (user_id, account_id),
+        ).fetchone()[0]
+    )
+
+
+def resume_account(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    account_id: int,
+    now: datetime | None = None,
+) -> int:
+    """Re-queue every paused send from one of the student's accounts (QA n2 on #67).
+
+    Each gets a fresh 60-second undo window; spacing at claim time spreads them
+    out. Refused while the account still needs reconnecting.
+    """
+
+    account = email_accounts.get_account(connection, user_id=user_id, account_id=account_id)
+    if account.needs_reauth:
+        raise SendError(f"reconnect {account.email} first, then resume.", code="send_reauth_needed")
+    moment = now or datetime.now(UTC)
+    with db.transaction(connection):
+        cursor = connection.execute(
+            "UPDATE email_sends SET status = 'queued', send_after = ?, error_code = NULL, "
+            "hold_reason = NULL, attempts = 0, updated_at = ? "
+            "WHERE user_id = ? AND sender_account_id = ? AND status = 'paused'",
+            (
+                utc_iso(moment + timedelta(seconds=UNDO_SECONDS)),
+                utc_iso(moment),
+                user_id,
+                account_id,
+            ),
+        )
+        db.record_audit_event(
+            connection,
+            actor=f"user:{user_id}",
+            action="email.sends_resumed",
+            outcome="success",
+            target_type="email_account",
+            target_id=str(account_id),
+            metadata={"count": cursor.rowcount},
+        )
+    return int(cursor.rowcount)
+
+
 def get(connection: sqlite3.Connection, *, user_id: int, send_id: int) -> Send:
     row = connection.execute(
         "SELECT * FROM email_sends WHERE id = ? AND user_id = ?", (send_id, user_id)

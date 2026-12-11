@@ -715,6 +715,13 @@ class EmailAccountOut(BaseModel):
     connected_at: str
     #: Google refused the stored token: reconnect before sending from it.
     needs_reauth: bool
+    #: Warm-up (ADR-029): day 1-7 while ramping, None once done.
+    warmup_day: int | None = None
+    #: Emails this account may send in 24 hours right now (min of plan and warm-up).
+    daily_ceiling: int = 0
+    sent_last_24h: int = 0
+    #: Sends paused because of this account (reconnect, then resume all).
+    paused_sends: int = 0
 
 
 class EmailAccountListOut(BaseModel):
@@ -800,6 +807,14 @@ class SuppressionOut(BaseModel):
     address: str
     reason: Literal["opt_out", "rejection", "not_interested"]
     created_at: str
+
+
+class SuppressionRemoveRequest(_StrictModel):
+    address: str = Field(min_length=3, max_length=254)
+
+
+class ResumeAllOut(BaseModel):
+    resumed: int
 
 
 class SuppressionListOut(BaseModel):

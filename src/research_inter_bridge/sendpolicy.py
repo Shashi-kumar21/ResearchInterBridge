@@ -191,3 +191,39 @@ def check(
         if today_count >= UNIVERSITY_DAILY_CAP:
             return Hold("university_cap", later(next_local_morning(now, university_zone)))
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class AccountUsage:
+    """For the accounts screen: where an account is in its warm-up."""
+
+    sending_days: int
+    warmup_day: int | None  # 1-7 while warming up, None once done
+    ceiling: int
+    sent_last_24h: int
+
+
+def account_usage(
+    connection: sqlite3.Connection, *, account_id: int, plan_cap: int, now: datetime
+) -> AccountUsage:
+    placeholders = ", ".join("?" for _ in CLAIMED)
+    today = datetime.combine(now.astimezone(UTC).date(), time(0, 0), tzinfo=UTC)
+    days = _count(
+        connection,
+        f"SELECT COUNT(DISTINCT substr(claimed_at, 1, 10)) FROM email_sends "  # noqa: S608
+        f"WHERE sender_account_id = ? AND status IN ({placeholders}) AND claimed_at < ?",
+        (account_id, *CLAIMED, iso(today)),
+    )
+    used = _count(
+        connection,
+        f"SELECT COUNT(*) FROM email_sends WHERE sender_account_id = ? "  # noqa: S608
+        f"AND status IN ({placeholders}) AND claimed_at > ?",
+        (account_id, *CLAIMED, iso(now - WINDOW)),
+    )
+    warming = days < WARMUP_DAYS - 1
+    return AccountUsage(
+        sending_days=days,
+        warmup_day=days + 1 if warming else None,
+        ceiling=warmup_ceiling(days, plan_cap),
+        sent_last_24h=used,
+    )

@@ -15,8 +15,10 @@ Rules:
 
 * Addresses are normalised (trimmed, lowercased) and matched exactly.
 * A lookup is a single indexed query across both scopes.
-* Suppression is permanent: there is no remove action, and re-adding is
-  blocked at lint, queue and claim (``recipient_suppressed``).
+* Suppression is permanent, with one exception: a student may remove their
+  **own manual opt-out** (QA n1 on #69). Rejections, "not interested" and
+  every global entry stay forever. While present, an entry is blocked at
+  lint, queue and claim (``recipient_suppressed``).
 * Audit events carry the reason and a SHA-256 of the address, never the
   address itself.
 """
@@ -147,6 +149,36 @@ def add_global(
             "SELECT reason, created_at FROM global_suppressions WHERE address = ?", (value,)
         ).fetchone()
     return Entry(value, str(row[0]), "global", str(row[1]))
+
+
+def remove_opt_out(connection: sqlite3.Connection, *, user_id: int, address: str) -> None:
+    """Remove the student's own manual opt-out (audited, hashed). Nothing else can be removed."""
+
+    value = normalise(address)
+    with db.transaction(connection):
+        row = connection.execute(
+            "SELECT reason FROM suppressed_addresses WHERE user_id = ? AND address = ?",
+            (user_id, value),
+        ).fetchone()
+        if row is None:
+            raise SendError("that address is not on your list.", code="suppression_missing")
+        if str(row[0]) != "opt_out":
+            raise SendError(
+                "this entry came from the professor's reply and is permanent.",
+                code="suppression_permanent",
+            )
+        connection.execute(
+            "DELETE FROM suppressed_addresses WHERE user_id = ? AND address = ?", (user_id, value)
+        )
+        db.record_audit_event(
+            connection,
+            actor=f"user:{user_id}",
+            action="suppression.removed",
+            outcome="success",
+            target_type="suppression",
+            target_id=digest(value)[:16],
+            metadata={"reason": "opt_out", "scope": "student", "address_sha256": digest(value)},
+        )
 
 
 def entries(connection: sqlite3.Connection, *, user_id: int) -> tuple[Entry, ...]:

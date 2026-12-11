@@ -226,6 +226,32 @@ describe("SendPanel", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Sent on");
   });
 
+  it("offers resume and cancel for a paused send", async () => {
+    const server: Server = {
+      sends: [record({ status: "paused", error_code: "gmail_reauth_needed" })],
+      allowance: { plan: "free", daily_cap: 20, day_left: 19 },
+    };
+    serve(server);
+    const base = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/resume")) {
+        server.sends = [{ ...server.sends[0]!, status: "queued", error_code: null }];
+        return Promise.resolve(json(server.sends[0]));
+      }
+      return base!(input, init);
+    });
+    panel();
+    await flush();
+    expect(screen.getByRole("status")).toHaveTextContent("Paused. Google asked you to reconnect");
+    expect(screen.getByRole("link", { name: "Reconnect or manage accounts" })).toHaveAttribute("href", "/accounts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await flush();
+    await flush();
+
+    expect(screen.getByRole("button", { name: /Undo send/ })).toBeVisible();
+  });
+
   it("undoes a queued send", async () => {
     serve({ sends: [record()], allowance: { plan: "free", daily_cap: 20, day_left: 9 } });
     panel();
@@ -406,6 +432,14 @@ describe("send copy", () => {
     [{ status: "queued", hold_reason: "spacing" }, "at least 90 seconds apart"],
   ] as const)("describes %o", (overrides, text) => {
     expect(describeSend(record(overrides as Partial<SendRecord>), NOW)).toContain(text);
+  });
+
+  it("shows a hold's release time in both zones when the professor's zone is known", () => {
+    const held = record({ hold_reason: "university_cap", send_after: "2026-12-02T08:00:00Z" });
+    expect(describeSend(held, NOW, "Europe/Berlin")).toBe(
+      `Held until ${bothZones("2026-12-02T08:00:00Z", "Europe/Berlin")}: at most 5 emails per university per day. You can still cancel.`,
+    );
+    expect(describeSend(held, NOW)).toContain(`${formatZoned("2026-12-02T08:00:00Z")} your time`);
   });
 
   it("describes API errors without raw codes", () => {
