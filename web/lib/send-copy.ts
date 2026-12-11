@@ -13,6 +13,28 @@ export function formatClock(date: Date): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/**
+ * "Mon 11 Jan, 09:00" in a given IANA zone (or the viewer's zone when omitted).
+ * A fixed `en-GB` locale keeps the text identical on every machine.
+ */
+export function formatZoned(value: string | Date, zone?: string): string {
+  const date = typeof value === "string" ? new Date(value) : value;
+  return new Intl.DateTimeFormat("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    ...(zone ? { timeZone: zone } : {}),
+  }).format(date);
+}
+
+/** "Mon 11 Jan, 09:00 their time (Mon 11 Jan, 13:30 your time)". */
+export function bothZones(value: string | Date, zone: string): string {
+  return `${formatZoned(value, zone)} their time (${formatZoned(value)} your time)`;
+}
+
 /** Seconds left until `sendAfter`, never negative. */
 export function secondsUntil(sendAfter: string, nowMs: number): number {
   const due = new Date(sendAfter).getTime();

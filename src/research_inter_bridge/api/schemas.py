@@ -733,9 +733,34 @@ class OAuthStartOut(BaseModel):
 
 
 class SendRequest(_StrictModel):
-    """``confirm_resend`` is needed only after an attempt whose outcome is unknown."""
+    """``confirm_resend`` is needed only after an attempt whose outcome is unknown.
+
+    ``when``: ``now`` (after the 60-second undo window) or ``recommended`` (the
+    recipient's next recommended slot, computed on the server; cancellable for
+    the whole wait).
+    """
 
     confirm_resend: bool = False
+    when: Literal["now", "recommended"] = "now"
+
+
+class TimezoneRequest(_StrictModel):
+    zone: str = Field(min_length=1, max_length=64)
+
+
+class SendTimingOut(BaseModel):
+    """Advice only: the student may always send now."""
+
+    zone: str | None
+    zone_source: Literal["confirmed", "country"] | None
+    country_code: str | None
+    #: Zones to choose from when the country has several (empty otherwise).
+    zone_options: list[str]
+    suggested_zone: str | None = None
+    recipient_now: str | None
+    advice_now: list[str]
+    recommended_at: str | None
+    recommended_reasons: list[str]
 
 
 class SendOut(BaseModel):

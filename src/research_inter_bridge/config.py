@@ -126,6 +126,8 @@ class Settings:
     #: Automatic promotion to Established. Off until bounce, complaint and stop
     #: detection exist (Phase 11); until then Established is granted by the Owner.
     plan_auto_promotion: bool = False
+    #: Owner-maintained JSON of university or country closures (advice only).
+    closures_file: Path | None = None
     token_key: str | None = field(default=None, repr=False)
     token_old_keys: tuple[str, ...] = field(default=(), repr=False)
     google_client_id: str | None = None
@@ -180,6 +182,17 @@ class Settings:
                 f"{_setting_name('plan_free_daily')} must not exceed "
                 f"{_setting_name('plan_established_daily')}."
             )
+        if self.closures_file is not None:
+            from .schedule import validate_closures  # noqa: PLC0415 - avoids an import cycle
+
+            try:
+                validate_closures(self.closures_file)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise ConfigError(
+                    f"{_setting_name('closures_file')} is not a valid closures file: {exc}. "
+                    'Expected a JSON list like [{"start": "2027-08-01", "end": "2027-08-31", '
+                    '"label": "Summer break", "country": "DE"}].'
+                ) from exc
         if self.send_global_daily < 1:
             raise ConfigError(f"{_setting_name('send_global_daily')} must be at least 1.")
         if self.gmail_enabled:
@@ -251,6 +264,11 @@ class Settings:
             plan_established_daily=int(_read_float(source, "PLAN_ESTABLISHED_DAILY", 50)),
             send_global_daily=int(_read_float(source, "SEND_GLOBAL_DAILY", 500)),
             plan_auto_promotion=_read_bool(source, "PLAN_AUTO_PROMOTION", False),
+            closures_file=(
+                Path(_read_raw(source, "CLOSURES_FILE") or "")
+                if _read_raw(source, "CLOSURES_FILE")
+                else None
+            ),
             token_key=_read_raw(source, "TOKEN_KEY"),
             token_old_keys=_read_list(source, "TOKEN_OLD_KEYS"),
             google_client_id=_read_raw(source, "GOOGLE_CLIENT_ID"),

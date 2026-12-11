@@ -30,6 +30,10 @@ dependencies = [
     # Linux and macOS ship it with the OS; Windows has none, so without this
     # package zoneinfo cannot resolve 'Europe/Berlin'. Offline, data only.
     "tzdata>=2025.2",
+    # Public holidays per country for the recommended send time (ADR-029):
+    # offline data, loaded lazily per country. It is advice only; nothing is
+    # blocked on it.
+    "holidays>=0.60,<1",
 ]
 
 [project.optional-dependencies]

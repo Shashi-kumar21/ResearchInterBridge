@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
@@ -108,11 +109,17 @@ def check(
     plan_cap: int,
     university_zone: tzinfo,
     global_cap: int | None = None,
+    release: Callable[[datetime], datetime] | None = None,
 ) -> Hold | None:
     """The first guardrail that holds this due row, or ``None`` to claim it.
 
-    Must run inside the claim transaction.
+    Must run inside the claim transaction. ``release`` moves a day-level hold
+    (plan, global or university cap) to the recipient's next recommended slot
+    (QA nit on #67). It may only move the time later.
     """
+
+    def later(moment: datetime) -> datetime:
+        return max(moment, release(moment)) if release is not None else moment
 
     placeholders = ", ".join("?" for _ in CLAIMED)
     day_start = datetime.combine(now.astimezone(UTC).date(), time(0, 0), tzinfo=UTC)
@@ -125,7 +132,7 @@ def check(
         (int(row["user_id"]), *CLAIMED, *day_bounds),
     )
     if student_today >= plan_cap:
-        return Hold("plan_daily_cap", midnight)
+        return Hold("plan_daily_cap", later(midnight))
     if global_cap is not None:
         everyone_today = _count(
             connection,
@@ -134,7 +141,7 @@ def check(
             (*CLAIMED, *day_bounds),
         )
         if everyone_today >= global_cap:
-            return Hold("global_daily_cap", midnight)
+            return Hold("global_daily_cap", later(midnight))
     account_id = row["sender_account_id"]
     if account_id is not None:
         account_id = int(account_id)
@@ -182,5 +189,5 @@ def check(
             (int(row["user_id"]), university, *CLAIMED, iso(start), iso(end)),
         )
         if today_count >= UNIVERSITY_DAILY_CAP:
-            return Hold("university_cap", next_local_morning(now, university_zone))
+            return Hold("university_cap", later(next_local_morning(now, university_zone)))
     return None

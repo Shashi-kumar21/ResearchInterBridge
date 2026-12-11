@@ -4,8 +4,8 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { describeSend, describeSendError, formatClock } from "@/lib/send-copy";
-import { ApiError, type SendRecord } from "@/lib/api";
+import { bothZones, describeSend, describeSendError, formatClock, formatZoned } from "@/lib/send-copy";
+import { ApiError, type SendRecord, type SendTiming } from "@/lib/api";
 
 import { SendPanel } from "./send-panel";
 
@@ -37,13 +37,22 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 interface Server {
   sends: SendRecord[];
   allowance: { plan: "free" | "established"; daily_cap: number; day_left: number };
-  onSend?: (body: { confirm_resend: boolean }) => Response;
+  onSend?: (body: { confirm_resend: boolean; when?: string }) => Response;
+  timing?: SendTiming;
 }
 
 function serve(server: Server) {
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
+    if (url.endsWith("/timing") && server.timing) {
+      return Promise.resolve(json(server.timing));
+    }
+    if (url.endsWith("/timezone") && method === "PUT" && server.timing) {
+      const body = JSON.parse(String(init?.body));
+      server.timing = { ...server.timing, zone: body.zone, zone_source: "confirmed", zone_options: [], recipient_now: new Date(NOW).toISOString() };
+      return Promise.resolve(json(server.timing));
+    }
     if (url.endsWith("/sends") && method === "GET") {
       return Promise.resolve(json({ sends: server.sends, allowance: server.allowance }));
     }
@@ -128,7 +137,7 @@ describe("SendPanel", () => {
     await flush();
     await flush();
     const post = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === "POST");
-    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ confirm_resend: false });
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ confirm_resend: false, when: "now" });
     // The live region has a stable sentence; the countdown sits outside it (QA n2 on #64).
     expect(screen.getByRole("status")).toHaveTextContent("Queued. It will be sent after the 60-second undo window.");
     expect(screen.getByTestId("send-countdown")).toHaveTextContent("Sending in 60 s. You can still undo.");
@@ -306,6 +315,80 @@ describe("SendPanel", () => {
     panel({ locked: true });
     await flush();
     expect(screen.getByRole("button", { name: "Send this email" })).toBeDisabled();
+  });
+});
+
+describe("SendPanel timing (Phase 10h)", () => {
+  const TIMING: SendTiming = {
+    zone: "Europe/Berlin",
+    zone_source: "country",
+    country_code: "DE",
+    zone_options: [],
+    recipient_now: new Date(NOW).toISOString(),
+    advice_now: ["after working hours", "weekend"],
+    recommended_at: "2026-11-30T08:00:00Z",
+    recommended_reasons: ["after working hours", "weekend"],
+  };
+
+  it("shows the professor's time, the advice and both send choices", async () => {
+    const posts: (string | undefined)[] = [];
+    const server: Server = {
+      sends: [],
+      allowance: { plan: "free", daily_cap: 20, day_left: 20 },
+      timing: TIMING,
+      onSend: (body) => {
+        posts.push(body.when);
+        return json(record({ send_after: "2026-11-30T08:00:00Z" }), 202);
+      },
+    };
+    serve(server);
+    panel();
+    await flush();
+
+    expect(screen.getByText(`Professor’s local time: ${formatZoned(new Date(NOW), "Europe/Berlin")} (Europe/Berlin).`)).toBeVisible();
+    expect(screen.getByTestId("send-advice")).toHaveTextContent("Not ideal right now: after working hours; weekend. You can still send now.");
+    expect(screen.getByRole("button", { name: "Send now" })).toBeEnabled();
+    const later = screen.getByRole("button", { name: `Send at ${bothZones("2026-11-30T08:00:00Z", "Europe/Berlin")}` });
+
+    fireEvent.click(later);
+    await flush();
+    await flush();
+    expect(posts).toEqual(["recommended"]);
+  });
+
+  it("shows a scheduled send with both zones and a cancel button, without ticking", async () => {
+    serve({
+      sends: [record({ send_after: "2026-11-30T08:00:00Z" })],
+      allowance: { plan: "free", daily_cap: 20, day_left: 19 },
+      timing: TIMING,
+    });
+    panel();
+    await flush();
+    await flush();
+
+    expect(screen.getByRole("status")).toHaveTextContent(`Scheduled for ${bothZones("2026-11-30T08:00:00Z", "Europe/Berlin")}. You can cancel it until then.`);
+    expect(screen.getByRole("button", { name: "Cancel scheduled send" })).toBeVisible();
+    expect(screen.queryByTestId("send-countdown")).toBeNull();
+  });
+
+  it("asks once for the timezone in a multi-zone country", async () => {
+    const server: Server = {
+      sends: [],
+      allowance: { plan: "free", daily_cap: 20, day_left: 20 },
+      timing: { ...TIMING, zone: null, zone_source: null, country_code: "US", zone_options: ["America/New_York", "America/Los_Angeles"], recipient_now: null, advice_now: [], recommended_at: null },
+    };
+    serve(server);
+    panel();
+    await flush();
+    expect(screen.getByRole("button", { name: "Send this email" })).toBeEnabled(); // send now still works
+
+    fireEvent.change(screen.getByLabelText("Professor’s timezone"), { target: { value: "America/Los_Angeles" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save timezone" }));
+    await flush();
+    await flush();
+
+    expect(screen.queryByLabelText("Professor’s timezone")).toBeNull();
+    expect(screen.getByText(/America\/Los_Angeles/)).toBeVisible();
   });
 });
 

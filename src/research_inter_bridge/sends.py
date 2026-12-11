@@ -36,6 +36,7 @@ from . import faculty as faculty_service
 from .errors import EmailAccountError, SendError
 
 UNDO_SECONDS = 60
+MAX_SCHEDULE_AHEAD = timedelta(days=90)
 DAY = timedelta(days=1)
 
 #: Statuses that may reach (or may have reached) a professor; caps count these.
@@ -107,6 +108,7 @@ def queue(
     now: datetime | None = None,
     confirm_resend: bool = False,
     limits: Limits = DEFAULT_LIMITS,
+    send_at: datetime | None = None,
 ) -> Send:
     """Queue the approved current version; idempotent per approval.
 
@@ -142,12 +144,21 @@ def queue(
         )
     content = draft.approval.content_sha256
     university = None
+    country = None
     try:
         member = faculty_service.get_faculty(connection, draft.target_id, now=moment)
         university = sendpolicy.normalise_university(member.institution)
+        country = member.country
     except Exception:  # noqa: BLE001 - the cap is skipped, never guessed, if unknown
         university = None
     planned = moment + timedelta(seconds=UNDO_SECONDS)
+    if send_at is not None:
+        if send_at > moment + MAX_SCHEDULE_AHEAD:
+            raise SendError(
+                "a send can be scheduled at most 90 days ahead.", code="send_schedule_invalid"
+            )
+        # A scheduled send can be cancelled for the whole wait, not only 60 s.
+        planned = max(planned, send_at)
 
     with db.transaction(connection):
         existing = connection.execute(
@@ -174,7 +185,7 @@ def queue(
         cursor = connection.execute(
             "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
             "sender_account_id, message_id, status, send_after, created_at, updated_at, "
-            "university_key) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+            "university_key, recipient_country) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
             (
                 user_id,
                 draft_id,
@@ -186,6 +197,7 @@ def queue(
                 stamp,
                 stamp,
                 university,
+                country,
             ),
         )
         send_id = int(cursor.lastrowid or 0)
