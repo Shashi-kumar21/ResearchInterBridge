@@ -28,7 +28,18 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import auth, consent, db, discovery, documents, facts, parsing, plans, profiles
+from . import (
+    auth,
+    consent,
+    db,
+    discovery,
+    documents,
+    facts,
+    parsing,
+    plans,
+    profiles,
+    suppression,
+)
 from . import faculty as faculty_service
 from .config import Settings, load_settings
 from .errors import (
@@ -100,6 +111,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     plan_grant.add_argument("--user-id", type=int, required=True)
     plan_grant.add_argument("--plan", choices=("free", "established"), required=True)
+
+    suppress = subparsers.add_parser(
+        "suppress-global",
+        help="Never let any student email this address again (bounce, complaint, stop).",
+    )
+    suppress.add_argument("--address", required=True)
+    suppress.add_argument("--reason", choices=("hard_bounce", "complaint", "stop"), required=True)
 
     users = subparsers.add_parser("user-create", help="Create an empty local user.")
     users.add_argument("--json", action="store_true", help="Emit JSON (already the default).")
@@ -279,6 +297,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"plan change failed: {exc}", file=sys.stderr)
             return 1
         print(json.dumps({"user_id": args.user_id, "plan": args.plan}, indent=2))
+        return 0
+
+    if args.command == "suppress-global":
+        try:
+            with db.session(settings.database_path) as connection:
+                db.apply_migrations(connection)
+                entry = suppression.add_global(
+                    connection, address=args.address, reason=args.reason, actor="cli"
+                )
+        except SendError as exc:
+            print(f"suppression error: {exc}", file=sys.stderr)
+            return 1
+        except (OSError, sqlite3.Error) as exc:
+            print(f"suppression failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"address": entry.address, "reason": entry.reason}, indent=2))
         return 0
 
     if args.command == "user-create":

@@ -63,6 +63,7 @@ const UNSENT: Readonly<Record<string, string>> = {
   cv_pdf_too_large: "Not sent: your CV is too long to attach as a PDF. Shorten it and approve again.",
   cv_pdf_empty: "Not sent: the attached CV has no content.",
   internal_error: "Not sent because of an unexpected error. Try again.",
+  recipient_suppressed: "Not sent: this address is on the do-not-contact list and can never be emailed again.",
 };
 
 /** Why a due send is waiting (Phase 10g guardrails). */
@@ -132,6 +133,8 @@ export function describeSendError(error: unknown, nowMs: number = Date.now()): s
       return "This send was already undone.";
     case "send_outcome_unknown":
       return UNKNOWN_OUTCOME;
+    case "recipient_suppressed":
+      return "This address is on the do-not-contact list (an opt-out, bounce or stop request) and can never be emailed again.";
     default:
       return describeApiError(error);
   }

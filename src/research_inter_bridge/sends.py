@@ -31,7 +31,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from . import db, drafts, email_accounts, sendpolicy
+from . import db, drafts, email_accounts, sendpolicy, suppression
 from . import faculty as faculty_service
 from .errors import EmailAccountError, SendError
 
@@ -143,6 +143,7 @@ def queue(
             code="send_reauth_needed",
         )
     content = draft.approval.content_sha256
+    suppression.require_not_suppressed(connection, user_id=user_id, address=version.recipient)
     university = None
     country = None
     try:
