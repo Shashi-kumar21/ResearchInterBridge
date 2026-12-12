@@ -1176,3 +1176,71 @@ export function resumeSend(sendId: number): Promise<SendRecord> {
 export function undoSend(sendId: number): Promise<SendRecord> {
   return request<SendRecord>(`/api/sends/${sendId}`, { method: "DELETE" });
 }
+
+// --------------------------------------------------------------------------- //
+// batch review and approval (task.md §3.9, ADR-030)
+// --------------------------------------------------------------------------- //
+
+/** One item's final state in a batch call. */
+export interface BatchItem {
+  readonly id: number;
+  readonly ok: boolean;
+  readonly code: string | null;
+  readonly message: string | null;
+  readonly draft_id: number | null;
+  readonly send_id: number | null;
+  readonly send_after: string | null;
+}
+
+export interface ReviewItem {
+  readonly draft_id: number;
+  readonly version_no: number;
+  readonly target_id: number;
+  readonly professor: string;
+  readonly university: string | null;
+  readonly recipient: string | null;
+  readonly subject: string;
+  readonly body: string;
+  readonly sender_email: string | null;
+  readonly cv_label: string | null;
+  readonly evidence: readonly DraftEvidence[];
+  readonly flags: readonly string[];
+  readonly lint: readonly LintFinding[];
+  readonly approved: boolean;
+  readonly zone: string | null;
+  readonly recommended_at: string | null;
+  readonly recommended_reasons: readonly string[];
+}
+
+export function batchGenerate(facultyIds: readonly number[]): Promise<{ readonly items: readonly BatchItem[] }> {
+  return request<{ readonly items: readonly BatchItem[] }>("/api/batch/generate", {
+    method: "POST",
+    body: { faculty_ids: facultyIds },
+  });
+}
+
+export function batchReview(draftIds: readonly number[]): Promise<{ readonly items: readonly ReviewItem[] }> {
+  return request<{ readonly items: readonly ReviewItem[] }>(`/api/batch/review?ids=${draftIds.join(",")}`);
+}
+
+export function batchApprove(
+  items: readonly { readonly draft_id: number; readonly version_no: number }[],
+): Promise<{ readonly items: readonly BatchItem[] }> {
+  return request<{ readonly items: readonly BatchItem[] }>("/api/batch/approve", { method: "POST", body: { items } });
+}
+
+export function batchPreview(
+  draftIds: readonly number[],
+): Promise<{ readonly items: readonly BatchItem[]; readonly summary: Readonly<Record<string, number>> }> {
+  return request<{ readonly items: readonly BatchItem[]; readonly summary: Readonly<Record<string, number>> }>(
+    "/api/batch/send/preview",
+    { method: "POST", body: { draft_ids: draftIds, when: "recommended" } },
+  );
+}
+
+export function batchSend(draftIds: readonly number[]): Promise<{ readonly items: readonly BatchItem[] }> {
+  return request<{ readonly items: readonly BatchItem[] }>("/api/batch/send", {
+    method: "POST",
+    body: { draft_ids: draftIds, when: "recommended" },
+  });
+}

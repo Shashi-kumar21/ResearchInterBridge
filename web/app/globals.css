@@ -915,3 +915,11 @@ main > section {
   overflow-wrap: anywhere;
   font-family: inherit;
 }
+
+/* Batch review: a comfortable touch target for each professor checkbox. */
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+}
