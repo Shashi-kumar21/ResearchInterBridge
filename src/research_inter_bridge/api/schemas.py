@@ -821,3 +821,73 @@ class SuppressionListOut(BaseModel):
     """Your own list. Global entries (bounces, stop requests) are enforced, not listed."""
 
     entries: list[SuppressionOut]
+
+
+# --------------------------------------------------------------------------- #
+# batch review and approval (task.md §3.9, ADR-030)
+# --------------------------------------------------------------------------- #
+
+
+class BatchGenerateRequest(_StrictModel):
+    faculty_ids: list[int] = Field(min_length=1, max_length=25)
+
+
+class BatchApproveItem(_StrictModel):
+    draft_id: int = Field(ge=1)
+    #: The exact version the student reviewed; a newer one is never approved.
+    version_no: int = Field(ge=1)
+
+
+class BatchApproveRequest(_StrictModel):
+    items: list[BatchApproveItem] = Field(min_length=1, max_length=25)
+
+
+class BatchSendRequest(_StrictModel):
+    draft_ids: list[int] = Field(min_length=1, max_length=25)
+    when: Literal["now", "recommended"] = "recommended"
+
+
+class BatchItemOut(BaseModel):
+    """One item's final state, so nothing about the batch is left to guess."""
+
+    id: int
+    ok: bool
+    code: str | None
+    message: str | None
+    draft_id: int | None
+    send_id: int | None
+    send_after: str | None
+
+
+class BatchResultOut(BaseModel):
+    items: list[BatchItemOut]
+
+
+class BatchPreviewOut(BaseModel):
+    items: list[BatchItemOut]
+    #: e.g. {"scheduled": 18, "send_limit_day": 2, "university_cap": 3}
+    summary: dict[str, int]
+
+
+class ReviewItemOut(BaseModel):
+    draft_id: int
+    version_no: int
+    target_id: int
+    professor: str
+    university: str | None
+    recipient: str | None
+    subject: str
+    body: str
+    sender_email: str | None
+    cv_label: str | None
+    evidence: list[DraftEvidenceOut]
+    flags: list[str]
+    lint: list[LintFindingOut]
+    approved: bool
+    zone: str | None
+    recommended_at: str | None
+    recommended_reasons: list[str]
+
+
+class ReviewOut(BaseModel):
+    items: list[ReviewItemOut]
