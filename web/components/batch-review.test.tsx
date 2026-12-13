@@ -186,6 +186,13 @@ describe("BatchReview", () => {
       "Before you schedule: 1 will be scheduled at each professor’s recommended time; 1 held to the next working day (5 per university per day).",
     );
     expect(server.calls.filter((c) => c.url.endsWith("/api/batch/send"))).toHaveLength(0);
+    // Changing the batch clears the dry run, so the summary always matches (QA nit on #72).
+    await user.click(screen.getByRole("button", { name: "Exclude Jane Doe from this batch" }));
+    expect(screen.queryByTestId("batch-preview")).toBeNull();
+    expect(schedule).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Include Jane Doe in this batch" }));
+    await user.click(screen.getByRole("button", { name: "Check the schedule" }));
+    await screen.findByTestId("batch-preview");
     await user.click(schedule);
 
     expect(await screen.findByText(/2 of 2 emails scheduled/)).toBeVisible();
