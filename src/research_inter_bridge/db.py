@@ -1077,6 +1077,18 @@ MIGRATIONS: tuple[Migration, ...] = (
             "CREATE INDEX IF NOT EXISTS idx_email_replies_received ON email_replies (received_at)",
         ),
     ),
+    Migration(
+        version=30,
+        name="sent_rfc_message_id",
+        statements=(
+            # QA B1 on #76. The Message-ID Gmail actually sent, read back once,
+            # because Gmail may rewrite the client one. Replies and bounces are
+            # matched against both.
+            "ALTER TABLE email_sends ADD COLUMN rfc_message_id TEXT",
+            "CREATE INDEX IF NOT EXISTS idx_email_sends_rfc_message_id ON email_sends "
+            "(rfc_message_id) WHERE rfc_message_id IS NOT NULL",
+        ),
+    ),
 )
 
 

@@ -53,6 +53,9 @@ HTTP_TIMEOUT_SECONDS = 15.0
 MAX_HISTORY_PAGES = 5
 RETENTION = timedelta(days=365)
 METADATA_HEADERS = ("References", "In-Reply-To", "Content-Type", "Auto-Submitted")
+#: Sent messages whose real Message-ID is read back per check (metadata only).
+MAX_ID_LOOKUPS = 25
+DAEMON_QUERY = "from:(mailer-daemon OR postmaster) newer_than:2d"
 _MESSAGE_ID = re.compile(r"<[^<>\s]+@[^<>\s]+>")
 
 #: ``get(url, headers, timeout) -> (status, json_body)``; injectable for tests.
@@ -192,7 +195,8 @@ def _our_threads(
         return {}
     placeholders = ", ".join("?" for _ in thread_ids)
     rows = connection.execute(
-        f"SELECT id, gmail_thread_id, gmail_message_id, message_id FROM email_sends "  # noqa: S608
+        f"SELECT id, gmail_thread_id, gmail_message_id, message_id, rfc_message_id "  # noqa: S608
+        f"FROM email_sends "
         f"WHERE user_id = ? AND sender_account_id = ? AND gmail_thread_id IN ({placeholders})",
         (user_id, account_id, *thread_ids),
     ).fetchall()
@@ -209,11 +213,18 @@ def _sends_by_message_id(
         return None
     placeholders = ", ".join("?" for _ in message_ids)
     row: sqlite3.Row | None = connection.execute(
-        f"SELECT id, gmail_thread_id, gmail_message_id, message_id FROM email_sends "  # noqa: S608
-        f"WHERE user_id = ? AND message_id IN ({placeholders}) LIMIT 1",
-        (user_id, *message_ids),
+        f"SELECT id, gmail_thread_id, gmail_message_id, message_id, rfc_message_id "  # noqa: S608
+        f"FROM email_sends WHERE user_id = ? AND (message_id IN ({placeholders}) "
+        f"OR rfc_message_id IN ({placeholders})) LIMIT 1",
+        (user_id, *message_ids, *message_ids),
     ).fetchone()
     return row
+
+
+def _our_ids(send: sqlite3.Row) -> set[str]:
+    """Both the client Message-ID and the one Gmail actually sent (QA B1 on #76)."""
+
+    return {str(v) for v in (send["message_id"], send["rfc_message_id"]) if v}
 
 
 def _seen(connection: sqlite3.Connection, message_id: str) -> bool:
@@ -330,6 +341,27 @@ def check_account(
         result.status = "started"
         return result
 
+    # Read back the Message-ID Gmail actually sent, once per sent message
+    # (metadata only), so matching survives a rewritten client ID (QA B1 on #76).
+    for pending in connection.execute(
+        "SELECT id, gmail_message_id FROM email_sends WHERE user_id = ? AND sender_account_id = ? "
+        "AND gmail_message_id IS NOT NULL AND rfc_message_id IS NULL ORDER BY id DESC LIMIT ?",
+        (user_id, account_id, MAX_ID_LOOKUPS),
+    ).fetchall():
+        status, meta = gmail(
+            f"messages/{pending['gmail_message_id']}",
+            {"format": "metadata", "metadataHeaders": ["Message-ID"]},
+        )
+        if status != 200:
+            continue
+        found = _MESSAGE_ID.findall(_headers(meta.get("payload") or {}).get("message-id", ""))
+        if found:
+            with db.transaction(connection):
+                connection.execute(
+                    "UPDATE email_sends SET rfc_message_id = ? WHERE id = ?",
+                    (found[0], int(pending["id"])),
+                )
+
     added: list[tuple[str, str]] = []
     last_entry: object | None = None
     cursor = str(row["history_id"])
@@ -382,9 +414,9 @@ def check_account(
             continue
         result.fetched_full += 1
         message = parse_message(raw)
-        ours = {str(s["message_id"]) for s in sends}
+        ours = set().union(*(_our_ids(s) for s in sends))
         refs = _referenced_ids(message.headers)
-        send = next((s for s in sends if str(s["message_id"]) in refs), sends[0])
+        send = next((s for s in sends if _our_ids(s) & refs), sends[0])
         if refs and not refs & ours and not message.report:
             result.skipped += 1
             continue  # same thread, but not a reply to one of our messages
@@ -400,7 +432,7 @@ def check_account(
         result.processed += 1
 
     # Delivery reports that Gmail did not thread with our message: metadata only.
-    status, listing = gmail("messages", {"q": "from:mailer-daemon newer_than:2d"})
+    status, listing = gmail("messages", {"q": DAEMON_QUERY})
     if status == 200:
         for item in listing.get("messages") or []:  # type: ignore[union-attr]
             report_id = str((item or {}).get("id", ""))

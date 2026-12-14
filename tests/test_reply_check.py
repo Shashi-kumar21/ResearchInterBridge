@@ -57,7 +57,9 @@ class FakeGmail:
             return 200, {"messages": [{"id": i} for i in self.daemon]}
         message_id = path.split("/", 1)[1]
         if params.get("format") == ["metadata"]:
-            return 200, self.metadata[message_id]
+            if message_id in self.metadata:
+                return 200, self.metadata[message_id]
+            return 404, {}
         return 200, self.messages[message_id]
 
     def full_fetches(self) -> list[str]:
@@ -189,7 +191,7 @@ def test_only_replies_in_our_threads_are_fetched_and_each_once(
         connection.execute("SELECT history_id FROM connected_email_accounts").fetchone()[0]
         == "1010"
     )
-    assert gmail.calls[0][1]["historyTypes"] == ["messageAdded"]
+    assert next(q for p, q in gmail.calls if p == "history")["historyTypes"] == ["messageAdded"]
 
     again = check(connection, tmp_path, user, account, gmail, now=NOW + timedelta(minutes=20))
     assert again.processed == 0 and gmail.full_fetches() == ["m1"]
@@ -235,7 +237,7 @@ def test_bounce_reports_are_screened_by_metadata_only(
     result = check(connection, tmp_path, user, account, gmail)
 
     query = next(q for p, q in gmail.calls if p == "messages")
-    assert query["q"] == ["from:mailer-daemon newer_than:2d"]
+    assert query["q"] == ["from:(mailer-daemon OR postmaster) newer_than:2d"]
     meta = [
         q
         for p, q in gmail.calls
@@ -428,3 +430,65 @@ def test_a_wrong_account_read_grant_is_revoked(
         finish(connection, user, tmp_path, google, state=query["state"])
 
     assert [c[0] for c in google.calls].count(gmail_oauth.REVOKE_URL) == 1
+
+
+# --------------------------------------------------------------------------- #
+# QA B1 / n2 on #76: Gmail may rewrite our Message-ID
+# --------------------------------------------------------------------------- #
+
+REWRITTEN = "<CAG+gmail.rewritten.id@mail.gmail.com>"
+
+
+def test_the_sent_message_id_is_read_back_and_replies_match_it(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    user, account, client_id = tracked(connection, tmp_path)
+    gmail = FakeGmail()
+    gmail.metadata["mSent"] = {"payload": {"headers": [{"name": "Message-ID", "value": REWRITTEN}]}}
+    gmail.history = [added(("m1", "T1", ["INBOX"]))]
+    gmail.messages["m1"] = reply("m1", "T1", REWRITTEN)  # references only Gmail's id
+
+    result = check(connection, tmp_path, user, account, gmail)
+
+    assert connection.execute("SELECT rfc_message_id FROM email_sends").fetchone()[0] == REWRITTEN
+    lookup = next(q for p, q in gmail.calls if p == "messages/mSent")
+    assert lookup == {"format": ["metadata"], "metadataHeaders": ["Message-ID"]}
+    assert result.processed == 1 and client_id != REWRITTEN
+
+    # Read back once only.
+    check(connection, tmp_path, user, account, gmail, now=NOW + timedelta(minutes=20))
+    assert [p for p, _ in gmail.calls].count("messages/mSent") == 1
+
+
+def test_a_bounce_outside_the_thread_matches_the_rewritten_id(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    user, account, _ = tracked(connection, tmp_path)
+    gmail = FakeGmail()
+    gmail.metadata["mSent"] = {"payload": {"headers": [{"name": "Message-ID", "value": REWRITTEN}]}}
+    gmail.daemon = ["d1"]
+    gmail.metadata["d1"] = {"payload": {"headers": [{"name": "In-Reply-To", "value": REWRITTEN}]}}
+    gmail.messages["d1"] = {
+        "id": "d1",
+        "threadId": "T5",
+        "payload": {"mimeType": "multipart/report", "headers": []},
+    }
+
+    result = check(connection, tmp_path, user, account, gmail)
+
+    assert result.processed == 1 and gmail.full_fetches() == ["d1"]
+
+
+def test_an_in_thread_reply_without_references_is_still_accepted(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    user, account, _ = tracked(connection, tmp_path)
+    gmail = FakeGmail()
+    gmail.history = [added(("m4", "T1", ["INBOX"]))]
+    message = reply("m4", "T1", "")
+    message["payload"]["headers"] = []  # type: ignore[index]
+    gmail.messages["m4"] = message
+
+    result = check(connection, tmp_path, user, account, gmail)
+
+    assert result.processed == 1
