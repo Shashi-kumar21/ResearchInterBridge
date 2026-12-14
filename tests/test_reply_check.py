@@ -186,7 +186,7 @@ def test_only_replies_in_our_threads_are_fetched_and_each_once(
     row = connection.execute(
         "SELECT class, confidence, gmail_thread_id FROM email_replies"
     ).fetchone()
-    assert tuple(row) == ("needs_review", 0.0, "T1")
+    assert tuple(row) == ("positive", 0.7, "T1")  # "happy to talk" (11c classifier)
     assert (
         connection.execute("SELECT history_id FROM connected_email_accounts").fetchone()[0]
         == "1010"
@@ -492,3 +492,18 @@ def test_an_in_thread_reply_without_references_is_still_accepted(
     result = check(connection, tmp_path, user, account, gmail)
 
     assert result.processed == 1
+
+
+def test_a_deleted_sent_copy_is_not_looked_up_on_every_check(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """QA nit on #76: a read-back 404 stores an empty sentinel."""
+
+    user, account, _ = tracked(connection, tmp_path)
+    gmail = FakeGmail()  # no metadata for mSent: 404
+
+    check(connection, tmp_path, user, account, gmail)
+    check(connection, tmp_path, user, account, gmail, now=NOW + timedelta(minutes=20))
+
+    assert connection.execute("SELECT rfc_message_id FROM email_sends").fetchone()[0] == ""
+    assert [p for p, _ in gmail.calls].count("messages/mSent") == 1

@@ -88,8 +88,15 @@ def add(
     address: str,
     reason: str = "opt_out",
     actor: str | None = None,
+    source: str = "manual",
+    reply_id: int | None = None,
 ) -> Entry:
-    """Suppress an address for one student (idempotent; the first reason is kept)."""
+    """Suppress an address for one student (idempotent; the first reason is kept).
+
+    ``source='classifier'`` with ``reply_id`` marks an entry created from a
+    classified reply, so that "Change class" can remove exactly it (QA B3 on #74).
+    An existing entry, manual or not, is never overwritten.
+    """
 
     if reason not in STUDENT_REASONS:
         raise SendError(
@@ -99,9 +106,9 @@ def add(
     stamp = db.utc_now()
     with db.transaction(connection):
         connection.execute(
-            "INSERT INTO suppressed_addresses (user_id, address, reason, created_at) "
-            "VALUES (?, ?, ?, ?) ON CONFLICT (user_id, address) DO NOTHING",
-            (user_id, value, reason, stamp),
+            "INSERT INTO suppressed_addresses (user_id, address, reason, created_at, source, "
+            "reply_id) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, address) DO NOTHING",
+            (user_id, value, reason, stamp, source, reply_id),
         )
         db.record_audit_event(
             connection,
@@ -110,7 +117,12 @@ def add(
             outcome="success",
             target_type="suppression",
             target_id=digest(value)[:16],
-            metadata={"reason": reason, "scope": "student", "address_sha256": digest(value)},
+            metadata={
+                "reason": reason,
+                "scope": "student",
+                "source": source,
+                "address_sha256": digest(value),
+            },
         )
         row = connection.execute(
             "SELECT reason, created_at FROM suppressed_addresses WHERE user_id = ? AND address = ?",
