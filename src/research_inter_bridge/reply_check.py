@@ -440,15 +440,16 @@ def check_account(
                 message=message,
                 now=moment,
             )
-        if stored is not None:
-            # Effects open their own transactions.
-            replies.apply_effects(
-                connection,
-                user_id=user_id,
-                reply_id=stored[0],
-                send_id=int(send["id"]),
-                result=stored[1],
-            )
+            if stored is not None:
+                # Same transaction: the reply and its effects commit together.
+                replies.apply_effects(
+                    connection,
+                    user_id=user_id,
+                    reply_id=stored[0],
+                    send_id=int(send["id"]),
+                    result=stored[1],
+                    own_transaction=False,
+                )
         result.processed += 1
 
     # Delivery reports that Gmail did not thread with our message: metadata only.
@@ -483,14 +484,15 @@ def check_account(
                     message=parse_message(raw),
                     now=moment,
                 )
-            if stored is not None:
-                replies.apply_effects(
-                    connection,
-                    user_id=user_id,
-                    reply_id=stored[0],
-                    send_id=int(send["id"]),
-                    result=stored[1],
-                )
+                if stored is not None:
+                    replies.apply_effects(
+                        connection,
+                        user_id=user_id,
+                        reply_id=stored[0],
+                        send_id=int(send["id"]),
+                        result=stored[1],
+                        own_transaction=False,
+                    )
             result.processed += 1
     stamp(latest)
     return result

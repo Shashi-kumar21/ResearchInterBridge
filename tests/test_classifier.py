@@ -200,7 +200,13 @@ def test_a_global_hard_bounce_suppresses_the_address_for_everyone(
     connection: sqlite3.Connection, tmp_path: Path
 ) -> None:
     stored_reply(
-        connection, tmp_path, "bounce", confidence=1.0, bounce_status="5.1.1", bounce_kind="global"
+        connection,
+        tmp_path,
+        "bounce",
+        confidence=1.0,
+        bounce_status="5.1.1",
+        bounce_kind="global",
+        bounce_recipients=(PROF,),  # the report names this exact recipient
     )
 
     assert connection.execute("SELECT address, reason FROM global_suppressions").fetchone()[:] == (
@@ -269,3 +275,43 @@ def test_change_class_is_private_and_refuses_bounces(
     assert excinfo.value.code == "reply_missing"
     with pytest.raises(SendError):
         replies.change_class(connection, user_id=user, reply_id=reply_id, new_class="bogus")
+
+
+def test_a_dead_forward_or_alias_never_blocks_the_professor_for_everyone(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """QA B1 on #77: the report must name the send's recipient to be global."""
+
+    report = (
+        "Reporting-MTA: dns; mx.example.edu\n\n"
+        "Final-Recipient: rfc822; old.alias@cs.example.edu\nStatus: 5.1.1"
+    )
+    result = classify({"from": "mailer-daemon@googlemail.com"}, "Address not found.", report)
+    assert (
+        result.bounce_recipients == ("old.alias@cs.example.edu",) and result.bounce_kind == "global"
+    )
+
+    stored_reply(
+        connection,
+        tmp_path,
+        "bounce",
+        confidence=1.0,
+        bounce_status="5.1.1",
+        bounce_kind="global",
+        bounce_recipients=result.bounce_recipients,
+    )
+
+    assert connection.execute("SELECT COUNT(*) FROM global_suppressions").fetchone()[0] == 0
+
+
+def test_final_and_original_recipient_are_parsed() -> None:
+    report = (
+        "Original-Recipient: rfc822;Jane.Doe@CS.example.edu\n"
+        "Final-Recipient: rfc822; <jane.doe@cs.example.edu>\nAction: failed\nStatus: 5.1.1"
+    )
+    result = classify({"from": "postmaster@x"}, "", report)
+    assert result.bounce_recipients == ("jane.doe@cs.example.edu",)
+
+
+def test_away_leans_to_out_of_office() -> None:
+    assert classify({}, "I'm away this week and will reply on return.").cls == "out_of_office"

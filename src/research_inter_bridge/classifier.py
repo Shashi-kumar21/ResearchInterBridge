@@ -36,7 +36,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-RULESET_VERSION = "2026-12-14.1"
+RULESET_VERSION = "2026-12-14.2"
 
 THRESHOLDS = {
     "positive": 0.6,
@@ -268,11 +268,19 @@ RULES: tuple[Rule, ...] = (
         r"\blimited access to (my )?(email|e-mail)\b",
         0.6,
     ),
+    # QA n2 on #77: "I'm away" leans toward out of office.
+    Rule(
+        "ooo.away", "out_of_office", "I am away", r"\b(i am|i'm|i will be) (currently )?away\b", 0.7
+    ),
 )
 _COMPILED = tuple((rule, re.compile(rule.pattern, re.IGNORECASE)) for rule in RULES)
 
 _STATUS = re.compile(r"\bStatus:\s*([245]\.\d{1,3}\.\d{1,3})", re.IGNORECASE)
 _STATUS_IN_TEXT = re.compile(r"\b([45]\.\d{1,3}\.\d{1,3})\b")
+_RECIPIENT = re.compile(
+    r"^(?:final|original)-recipient:\s*rfc822\s*;\s*<?([^\s<>;]+@[^\s<>;]+)>?",
+    re.IGNORECASE | re.MULTILINE,
+)
 _QUOTE_STARTS = (
     re.compile(r"^on .{0,200}wrote:\s*$", re.IGNORECASE),
     re.compile(r"^-{2,}\s*original message\s*-{2,}", re.IGNORECASE),
@@ -290,6 +298,8 @@ class Classification:
     bounce_status: str | None = None
     #: For bounces: 'global' (address does not exist), 'send' or 'soft'.
     bounce_kind: str | None = None
+    #: Final-Recipient / Original-Recipient from the delivery report, lower-case.
+    bounce_recipients: tuple[str, ...] = ()
     scores: dict[str, float] = field(default_factory=dict)
 
 
@@ -337,6 +347,9 @@ def _bounce(headers: dict[str, str], report: str, text: str) -> Classification |
         phrases=("delivery status notification",),
         bounce_status=status,
         bounce_kind=kind,
+        bounce_recipients=tuple(
+            dict.fromkeys(address.lower() for address in _RECIPIENT.findall(report))
+        ),
     )
 
 

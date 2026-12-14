@@ -81,8 +81,12 @@ def apply_effects(
     reply_id: int,
     send_id: int | None,
     result: Classification,
+    own_transaction: bool = True,
 ) -> None:
     """Suppressions from a classified reply.
+
+    With ``own_transaction=False`` the caller's transaction is used, so the reply
+    row and its effects commit together (QA n1 on #77).
 
     * A global hard bounce (5.1.x) suppresses the address for everyone.
     * A stop or rejection at or above its threshold suppresses it for this
@@ -97,7 +101,13 @@ def apply_effects(
     if not address:
         return
     if result.cls == "bounce" and result.bounce_kind == "global":
-        suppression.add_global(connection, address=address, reason="hard_bounce")
+        # Only when the report names this exact recipient (Final- or
+        # Original-Recipient): a forward or alias to a dead address must never
+        # block the professor's valid address for everyone (QA B1 on #77).
+        if address.strip().lower() in result.bounce_recipients:
+            suppression.add_global(
+                connection, address=address, reason="hard_bounce", own_transaction=own_transaction
+            )
         return
     if result.cls in ("stop", "rejection") and result.confidence >= THRESHOLDS[result.cls]:
         suppression.add(
@@ -108,6 +118,7 @@ def apply_effects(
             actor="system",
             source="classifier",
             reply_id=reply_id,
+            own_transaction=own_transaction,
         )
 
 

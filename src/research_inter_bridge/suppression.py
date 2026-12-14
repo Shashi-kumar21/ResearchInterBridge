@@ -25,6 +25,7 @@ Rules:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import sqlite3
@@ -90,6 +91,7 @@ def add(
     actor: str | None = None,
     source: str = "manual",
     reply_id: int | None = None,
+    own_transaction: bool = True,
 ) -> Entry:
     """Suppress an address for one student (idempotent; the first reason is kept).
 
@@ -104,7 +106,7 @@ def add(
         )
     value = normalise(address)
     stamp = db.utc_now()
-    with db.transaction(connection):
+    with db.transaction(connection) if own_transaction else contextlib.nullcontext():
         connection.execute(
             "INSERT INTO suppressed_addresses (user_id, address, reason, created_at, source, "
             "reply_id) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, address) DO NOTHING",
@@ -132,7 +134,12 @@ def add(
 
 
 def add_global(
-    connection: sqlite3.Connection, *, address: str, reason: str, actor: str = "system"
+    connection: sqlite3.Connection,
+    *,
+    address: str,
+    reason: str,
+    actor: str = "system",
+    own_transaction: bool = True,
 ) -> Entry:
     """Suppress an address for every student. No student id is stored."""
 
@@ -142,7 +149,7 @@ def add_global(
         )
     value = normalise(address)
     stamp = db.utc_now()
-    with db.transaction(connection):
+    with db.transaction(connection) if own_transaction else contextlib.nullcontext():
         connection.execute(
             "INSERT INTO global_suppressions (address, reason, created_at) VALUES (?, ?, ?) "
             "ON CONFLICT (address) DO NOTHING",
