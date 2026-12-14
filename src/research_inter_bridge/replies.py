@@ -101,9 +101,10 @@ def apply_effects(
     if not address:
         return
     if result.cls == "bounce" and result.bounce_kind == "global":
-        # Only when the report names this exact recipient (Final- or
-        # Original-Recipient): a forward or alias to a dead address must never
-        # block the professor's valid address for everyone (QA B1 on #77).
+        # Only when the report's Final-Recipient (the address that actually
+        # failed) is this send's recipient. In a forward or alias, the
+        # Original-Recipient is the professor's working address, so it never
+        # counts (QA B1 and follow-up on #77).
         if address.strip().lower() in result.bounce_recipients:
             suppression.add_global(
                 connection, address=address, reason="hard_bounce", own_transaction=own_transaction

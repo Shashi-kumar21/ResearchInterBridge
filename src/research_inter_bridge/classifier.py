@@ -36,7 +36,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-RULESET_VERSION = "2026-12-14.2"
+RULESET_VERSION = "2026-12-14.3"
 
 THRESHOLDS = {
     "positive": 0.6,
@@ -278,7 +278,7 @@ _COMPILED = tuple((rule, re.compile(rule.pattern, re.IGNORECASE)) for rule in RU
 _STATUS = re.compile(r"\bStatus:\s*([245]\.\d{1,3}\.\d{1,3})", re.IGNORECASE)
 _STATUS_IN_TEXT = re.compile(r"\b([45]\.\d{1,3}\.\d{1,3})\b")
 _RECIPIENT = re.compile(
-    r"^(?:final|original)-recipient:\s*rfc822\s*;\s*<?([^\s<>;]+@[^\s<>;]+)>?",
+    r"^final-recipient:\s*rfc822\s*;\s*<?([^\s<>;]+@[^\s<>;]+)>?",
     re.IGNORECASE | re.MULTILINE,
 )
 _QUOTE_STARTS = (
@@ -298,7 +298,9 @@ class Classification:
     bounce_status: str | None = None
     #: For bounces: 'global' (address does not exist), 'send' or 'soft'.
     bounce_kind: str | None = None
-    #: Final-Recipient / Original-Recipient from the delivery report, lower-case.
+    #: Final-Recipient(s) from the delivery report, lower-case: the address that
+    #: actually failed. Original-Recipient is ignored on purpose: in a forward it is
+    #: the professor's working address (QA on #77).
     bounce_recipients: tuple[str, ...] = ()
     scores: dict[str, float] = field(default_factory=dict)
 

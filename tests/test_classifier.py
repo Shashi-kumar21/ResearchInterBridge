@@ -304,13 +304,29 @@ def test_a_dead_forward_or_alias_never_blocks_the_professor_for_everyone(
     assert connection.execute("SELECT COUNT(*) FROM global_suppressions").fetchone()[0] == 0
 
 
-def test_final_and_original_recipient_are_parsed() -> None:
+def test_only_final_recipient_counts_in_a_forward(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """In a forward, Original-Recipient is the professor and Final-Recipient the dead target."""
+
     report = (
         "Original-Recipient: rfc822;Jane.Doe@CS.example.edu\n"
-        "Final-Recipient: rfc822; <jane.doe@cs.example.edu>\nAction: failed\nStatus: 5.1.1"
+        "Final-Recipient: rfc822; <old.alias@cs.example.edu>\nAction: failed\nStatus: 5.1.1"
     )
     result = classify({"from": "postmaster@x"}, "", report)
-    assert result.bounce_recipients == ("jane.doe@cs.example.edu",)
+    assert result.bounce_recipients == ("old.alias@cs.example.edu",)
+
+    stored_reply(
+        connection,
+        tmp_path,
+        "bounce",
+        confidence=1.0,
+        bounce_status="5.1.1",
+        bounce_kind="global",
+        bounce_recipients=result.bounce_recipients,
+    )
+
+    assert connection.execute("SELECT COUNT(*) FROM global_suppressions").fetchone()[0] == 0
 
 
 def test_away_leans_to_out_of_office() -> None:
