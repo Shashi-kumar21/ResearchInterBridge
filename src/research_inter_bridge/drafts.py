@@ -72,6 +72,8 @@ class DraftVersion:
     body_norm_sha256: str
     content_sha256: str
     created_at: str
+    #: The send this version follows up (Phase 11d), or None for a first email.
+    follow_up_of_send_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +96,8 @@ class DraftSummary:
     flag_count: int
     approved: bool
     updated_at: str
+    #: The current version is a prepared follow-up (Phase 11d).
+    follow_up: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +184,7 @@ def set_sender(
         evidence=list(current.evidence),
         flags=list(current.flags),
         sender_account_id=account_id,
+        follow_up_of_send_id=current.follow_up_of_send_id,
     )
 
 
@@ -232,6 +237,7 @@ def edit(
         evidence=list(current.evidence),
         flags=list(current.flags),
         sender_account_id=current.sender_account_id,
+        follow_up_of_send_id=current.follow_up_of_send_id,
     )
 
 
@@ -275,7 +281,7 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
 
     rows = connection.execute(
         "SELECT d.id, d.target_id, d.updated_at, v.id AS version_id, v.version_no, v.subject, "
-        "v.recipient, v.flags_json, v.content_sha256, "
+        "v.recipient, v.flags_json, v.content_sha256, v.follow_up_of_send_id, "
         "a.draft_version_id AS approved_version, a.content_sha256 AS approved_hash "
         "FROM email_drafts AS d "
         "JOIN draft_versions AS v ON v.draft_id = d.id AND v.version_no = "
@@ -314,6 +320,7 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
                 flag_count=len(json.loads(row["flags_json"])),
                 approved=approved,
                 updated_at=str(row["updated_at"]),
+                follow_up=row["follow_up_of_send_id"] is not None,
             )
         )
     return tuple(result)
@@ -700,6 +707,7 @@ def _store(
     evidence: list[dict[str, str]],
     flags: list[str],
     sender_account_id: int | None = None,
+    follow_up_of_send_id: int | None = None,
 ) -> Draft:
     stamp = db.utc_now()
     content = content_hash(subject, body, recipient, cv_version_id, sender_account_id)
@@ -726,8 +734,8 @@ def _store(
         connection.execute(
             "INSERT INTO draft_versions (draft_id, user_id, version_no, source, subject, body, "
             "recipient, cv_version_id, sender_account_id, evidence_json, flags_json, "
-            "body_norm_sha256, content_sha256, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "body_norm_sha256, content_sha256, created_at, follow_up_of_send_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 draft_id,
                 user_id,
@@ -743,6 +751,7 @@ def _store(
                 normalised_body_hash(body),
                 content,
                 stamp,
+                follow_up_of_send_id,
             ),
         )
         connection.execute(
@@ -778,6 +787,9 @@ def _row_to_version(row: sqlite3.Row) -> DraftVersion:
         body_norm_sha256=str(row["body_norm_sha256"]),
         content_sha256=str(row["content_sha256"]),
         created_at=str(row["created_at"]),
+        follow_up_of_send_id=None
+        if row["follow_up_of_send_id"] is None
+        else int(row["follow_up_of_send_id"]),
     )
 
 
@@ -857,8 +869,22 @@ def lint_version(
                 connection, user_id=user_id, address=version.recipient
             )
             is not None,
+            follow_up_of=_followed_subject(connection, version.follow_up_of_send_id),
         )
     )
+
+
+def _followed_subject(connection: sqlite3.Connection, send_id: int | None) -> str | None:
+    """The subject of the email a follow-up version follows up, if any."""
+
+    if send_id is None:
+        return None
+    row = connection.execute(
+        "SELECT v.subject FROM email_sends AS s JOIN draft_versions AS v "
+        "ON v.draft_id = s.draft_id AND v.version_no = s.version_no WHERE s.id = ?",
+        (send_id,),
+    ).fetchone()
+    return None if row is None else str(row[0])
 
 
 # --------------------------------------------------------------------------- #

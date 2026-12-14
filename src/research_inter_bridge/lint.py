@@ -125,6 +125,8 @@ class LintInput:
     require_sender: bool = False
     #: The recipient is on the suppression list (Phase 10i).
     recipient_suppressed: bool = False
+    #: For a follow-up (Phase 11d): the subject of the email it follows up.
+    follow_up_of: str | None = None
 
 
 def lint(draft: LintInput) -> tuple[Finding, ...]:
@@ -166,7 +168,9 @@ def lint(draft: LintInput) -> tuple[Finding, ...]:
 
     # --- subject ------------------------------------------------------------
     if subject:
-        if _REPLY_RE.match(subject):
+        # A follow-up must keep "Re: <original subject>" so Gmail threads it.
+        is_thread_reply = draft.follow_up_of is not None and subject == f"Re: {draft.follow_up_of}"
+        if _REPLY_RE.match(subject) and not is_thread_reply:
             block("subject_reply_prefix", "Remove 'RE:' or 'FWD:' — this is a first contact.")
         letters = [ch for ch in subject if ch.isalpha()]
         if len(letters) >= 4 and all(ch.isupper() for ch in letters):
@@ -225,7 +229,8 @@ def lint(draft: LintInput) -> tuple[Finding, ...]:
                 + " or ".join(f"'{r}'" for r in draft.references[:2])
                 + ".",
             )
-    else:
+    elif draft.follow_up_of is None:
+        # A follow-up refers back to the original email, which named the paper.
         block(
             "no_specific_reference",
             "Add a specific, verified paper or research topic of this professor before approving.",

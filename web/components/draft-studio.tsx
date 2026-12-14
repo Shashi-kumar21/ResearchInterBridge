@@ -335,6 +335,9 @@ export function DraftStudio() {
                     <h3>{entry.target_name}</h3>
                     {row ? (
                       (() => {
+                        if (row.follow_up && !row.approved) {
+                          return <span className="badge badge-planned">Follow-up ready</span>;
+                        }
                         const sent = sendBadge(row.send_status);
                         if (sent) {
                           return <span className={`badge ${sent.className}`}>{sent.label}</span>;
@@ -374,6 +377,13 @@ export function DraftStudio() {
             To: {draft.current.recipient ?? "no verified email yet"} · version {draft.current.version_no} ·{" "}
             {draft.current.cv_version_id ? "CV attached" : "no CV attached"}
           </p>
+          {draft.current.follow_up_of_send_id ? (
+            <p className="hint" data-testid="follow-up-hint">
+              This is a follow-up to your earlier email, prepared after three working days without a
+              reply. It goes in the same Gmail conversation once you approve and send it. Edit or skip it
+              as you like; nothing is sent without your approval.
+            </p>
+          ) : null}
           {draft.approval ? (
             <p className="draft-approved" role="status">
               Approved version {draft.approval.version_no} on {formatDate(draft.approval.approved_at)}.

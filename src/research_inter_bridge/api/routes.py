@@ -1632,6 +1632,7 @@ def _draft_version_out(
         recipient=version.recipient,
         cv_version_id=version.cv_version_id,
         sender_account_id=version.sender_account_id,
+        follow_up_of_send_id=version.follow_up_of_send_id,
         sender_email=None
         if version.sender_account_id is None or senders is None
         else senders.get(version.sender_account_id),
@@ -1699,6 +1700,7 @@ def list_email_drafts(
                 flag_count=row.flag_count,
                 approved=row.approved,
                 send_status=statuses.get(row.id),  # type: ignore[arg-type]
+                follow_up=row.follow_up,
                 updated_at=row.updated_at,
             )
             for row in rows

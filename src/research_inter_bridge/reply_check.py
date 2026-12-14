@@ -39,7 +39,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from . import classifier, db, email_accounts, gmail_send, replies
 from .config import Settings
@@ -251,7 +251,7 @@ def _record(
     cursor = connection.execute(
         "INSERT INTO email_replies (user_id, send_id, account_id, gmail_message_id, "
         "gmail_thread_id, class, confidence, rules_json, evidence_json, bounce_status, "
-        "received_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "received_at, created_at, return_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (gmail_message_id) DO NOTHING",
         (
             user_id,
@@ -266,9 +266,26 @@ def _record(
             result.bounce_status,
             now.isoformat(),
             now.isoformat(),
+            _return_iso(result.return_date, now),
         ),
     )
     return (int(cursor.lastrowid or 0), result) if cursor.rowcount else None
+
+
+def _return_iso(value: tuple[int, ...] | None, received: datetime) -> str | None:
+    """A stated return date as ISO; a day and month without a year is the next one."""
+
+    if not value:
+        return None
+    try:
+        if len(value) == 3:
+            return date(value[0], value[1], value[2]).isoformat()
+        candidate = date(received.year, value[0], value[1])
+        if candidate < received.date():
+            candidate = date(received.year + 1, value[0], value[1])
+        return candidate.isoformat()
+    except ValueError:
+        return None
 
 
 def check_account(

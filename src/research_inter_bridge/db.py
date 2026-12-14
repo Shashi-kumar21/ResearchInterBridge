@@ -1089,6 +1089,35 @@ MIGRATIONS: tuple[Migration, ...] = (
             "(rfc_message_id) WHERE rfc_message_id IS NOT NULL",
         ),
     ),
+    Migration(
+        version=31,
+        name="follow_ups",
+        statements=(
+            # ADR-031 / 11d. A follow-up is a new version of the same draft, marked
+            # with the send it follows up, so it reuses approval, lint, caps,
+            # timing and the send path unchanged.
+            "ALTER TABLE draft_versions ADD COLUMN follow_up_of_send_id INTEGER "
+            "REFERENCES email_sends (id) ON DELETE SET NULL",
+            # Exactly one follow-up per send: prepared, suppressed (with why) or
+            # skipped. UNIQUE (send_id) enforces "one" in the database.
+            """
+            CREATE TABLE IF NOT EXISTS follow_ups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                send_id INTEGER NOT NULL UNIQUE REFERENCES email_sends (id) ON DELETE CASCADE,
+                draft_id INTEGER NOT NULL REFERENCES email_drafts (id) ON DELETE CASCADE,
+                version_no INTEGER,
+                due_at TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('prepared', 'suppressed', 'skipped')),
+                reason TEXT,
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_follow_ups_user ON follow_ups (user_id, created_at)",
+            # An out-of-office reply's parsed return date (a date only, never text).
+            "ALTER TABLE email_replies ADD COLUMN return_date TEXT",
+        ),
+    ),
 )
 
 

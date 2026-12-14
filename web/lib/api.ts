@@ -936,6 +936,8 @@ export interface DraftVersion {
   /** The connected Gmail account this version is sent from (Phase 9c). */
   readonly sender_account_id: number | null;
   readonly sender_email: string | null;
+  /** Set when this version follows up an earlier email (Phase 11d). */
+  readonly follow_up_of_send_id?: number | null;
   readonly evidence: readonly DraftEvidence[];
   readonly flags: readonly string[];
   readonly created_at: string;
@@ -972,6 +974,8 @@ export interface DraftSummary {
   readonly approved: boolean;
   /** The latest send's status, or null if never sent (Phase 10). */
   readonly send_status?: SendStatus | null;
+  /** A prepared follow-up is waiting for approval (Phase 11d). */
+  readonly follow_up?: boolean;
   readonly updated_at: string;
 }
 
