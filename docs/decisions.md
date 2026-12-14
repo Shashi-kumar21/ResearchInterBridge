@@ -1212,8 +1212,17 @@ deletion; account choice on drafts; the settings screen.
 
    **Chosen: (a).** Each message is processed on its own, and only the result
    is kept: never a copy of the mailbox. It is free while the Google app is
-   in Testing mode. A public launch needs Google's annual security
-   assessment for this restricted scope.
+   in Testing mode.
+
+   **Cost before public launch (QA n4):** `gmail.readonly` is a restricted
+   scope, so Google requires an annual third-party security assessment
+   (CASA) from an authorised lab. The cost depends on the lab and the tier;
+   **get quotes before launch** rather than relying on an estimate here. If
+   the cost is too high, step back to option (b) for public users.
+
+   Turning tracking off stops reading **without** a Google revoke, because a
+   revoke would also remove `gmail.send`. Fully removing the read permission
+   means disconnecting and reconnecting send-only (QA B1).
 2. Classifier:
    * (a) deterministic, explainable rules only, with uncertain replies going
      to manual review;

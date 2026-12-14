@@ -99,14 +99,28 @@ Eight classes are recognised:
   stripped, then the student's own text is cut off, and only then do the
   phrase rules run.
 * The rules and phrases live in one versioned table. Matches carry
-  confidence weights; a draw between classes, or a low score, goes to
-  **Needs review**.
+  confidence weights. **Per-class thresholds (QA answer 1):** 0.6 for the
+  labelling classes (positive, meeting, documents, neutral, out of office)
+  and **0.8 for rejection and stop**, because those have effects. A score
+  below the threshold, or a tie, goes to **Needs review** and has **no
+  effect**.
+* **Bounces are deterministic,** read from the headers (QA B2):
+  * only `5.1.1`, `5.1.2`, `5.1.3` and `5.1.10` (the address or domain
+    doesn't exist) are a **global** `hard_bounce`;
+  * `5.7.x` (policy) and `5.2.2` (mailbox full) mark **that send** as
+    bounced, with no suppression;
+  * `4.x.x` is a soft bounce, recorded only.
 * Out-of-office replies never count as a reply for follow-up purposes.
 * **Effects:**
-  * a hard bounce adds a global `hard_bounce` suppression;
-  * a stop adds a **per-student** `stop` suppression (ADR-030), which needs
-    migration 28 to extend the CHECK;
-  * a rejection adds a per-student `rejection`;
+  * a hard bounce (5.1.x as above) adds a global `hard_bounce` suppression;
+  * a stop at 0.8 or above adds a **per-student** `stop` suppression
+    (ADR-030), which needs migration 28 to extend the CHECK;
+  * a rejection at 0.8 or above adds a per-student `rejection`;
+  * **traceability (QA B3):** suppressions created by the classifier record
+    `source = 'classifier'` and the `reply_id`. **Change class** removes
+    exactly those entries, while manual opt-outs and global entries are
+    untouched. Migration 28 adds `source` and `reply_id` to
+    `suppressed_addresses`;
   * the send's status shows "replied" or "bounced" (§14.4).
 * The tests use synthetic replies only, never real professor emails
   (task.md §15). They report precision and recall per class, with the
@@ -123,7 +137,12 @@ Eight classes are recognised:
 * It is suppressed after any meaningful reply, bounce, rejection or stop, and
   never more than one per professor.
 * It obeys the same caps, timing advice and suppression rules as a first
-  email.
+  email, and it **counts toward the plan, account and university caps** (QA
+  n3).
+* **Out-of-office return date (QA n3):** when an out-of-office reply states
+  a return date that the parser can read, the follow-up is moved to after
+  that date.
+* The full lint applies: the same deliverability checks run before approval.
 
 ### 11e: replies screen and response drafts
 
@@ -149,7 +168,7 @@ Eight classes are recognised:
   usable:
   * at least 14 days since the first send;
   * at least 20 sent;
-  * a hard-bounce rate of 5% or less;
+  * a hard-bounce rate of 5% or less **over the last 50 sends** (QA n5);
   * no stop request in the last 30 days.
 
 ## Five priorities
@@ -175,9 +194,10 @@ Eight classes are recognised:
   * a public launch needs Google's security assessment for `gmail.readonly`,
     as stated in ADR-031.
 
-## Questions for QA
+## QA answers on #74 (built in)
 
-1. Is a confidence threshold of 0.6 for **Needs review** acceptable, or
-   should the threshold be set per class?
-2. Should evidence phrases be stored (up to 3 × 80 characters), or only the
-   rule ids?
+1. **Thresholds are per class:** 0.6 for the labelling classes, 0.8 for
+   rejection and stop. Below the threshold a reply goes to Needs review with
+   no effect.
+2. **Evidence** is the rule id plus the canonical phrase from our table, not
+   free context from the message.
