@@ -10,8 +10,13 @@ its own `docs/audit/<slice>.md` covering the five priorities.
 * **Opt-in read scope.** `gmail.readonly` is requested only when a student
   turns on **Reply tracking** for one account. It goes through Google's
   incremental consent (`include_granted_scopes=true`), so the existing
-  send-only grant stays. Turning it off revokes the read access at Google and
-  deletes the stored cursor.
+  send-only grant stays.
+* **Turning tracking off stops all reading** and deletes the stored cursor.
+  It does **not** call Google's revoke, because revoking a token drops the
+  whole grant, `gmail.send` included, and would break sending (QA B1 on #74).
+  A separate **Remove read permission** action is honest about what it does:
+  it disconnects the account (a full revoke) and then offers a send-only
+  reconnect.
 * **Per-message processing, no mailbox copy.** Only messages in threads we
   sent, or bounce reports that quote one of our Message-IDs, are fetched and
   classified. Everything else is skipped by id and never read past its
@@ -19,7 +24,8 @@ its own `docs/audit/<slice>.md` covering the five priorities.
 * **What is stored:**
   * Gmail message and thread ids;
   * the class, confidence and rule ids;
-  * the matched phrases, up to 3 of 80 characters each, as evidence;
+  * the **canonical phrase** from our rule table for each rule that fired
+    (never free text from the message), as evidence (QA answer 2 on #74);
   * the received time.
 
   **No body, no attachment and no other recipient addresses are stored.**
@@ -66,6 +72,13 @@ its own `docs/audit/<slice>.md` covering the five priorities.
 * Matching uses `threadId` together with `In-Reply-To` and `References`
   against our stored Message-ID, never the subject alone.
 * Each message is processed once: the Gmail message id is unique.
+* **Bounces outside our threads (QA n1):** a cheap
+  `messages.list?q=from:mailer-daemon newer_than:2d` query per check finds
+  delivery reports without reading other messages' headers. Each report is
+  matched by the original Message-ID it quotes.
+* **Retention (QA n2):** reply rows are kept for 12 months after the send,
+  then deleted by the worker's daily sweep. They are also deleted with the
+  account.
 
 ### 11c: classifier (pure, rules only)
 
@@ -79,7 +92,7 @@ Eight classes are recognised:
 | Neutral acknowledgement | "thank you for your email", "received" |
 | Rejection or no position | "no positions", "not taking interns", "unable to offer" |
 | Out of office | `Auto-Submitted: auto-replied`, `X-Autoreply`, `Precedence: auto_reply`, "out of office" |
-| Bounce | `multipart/report; report-type=delivery-status`, a mailer-daemon sender, `Status: 5.x.x` (hard) or `4.x.x` (soft) |
+| Bounce | `multipart/report; report-type=delivery-status`, a mailer-daemon sender, and the `Status:` code (deterministic, see below) |
 | Stop request | "do not contact", "remove me", "unsubscribe", "stop emailing" |
 
 * **Explainable:** headers are checked first, then the quoted history is
