@@ -1197,3 +1197,47 @@ deletion; account choice on drafts; the settings screen.
   and 5-per-university effects, before anything is written.
 * **Send:** `sends.queue` for each draft (idempotent per approval), at the
   recommended slot or now.
+
+## ADR-031 — Reading replies: opt-in read scope, rules-only classifier, 15-minute checks, one follow-up
+
+**Status:** accepted 2026-12-01 · **Decided by:** Owner (options and recommendation by Dev) · **Spec:** `task.md` §3.12, §3.13, §14.3, §14.4
+
+**Options and decisions (Owner, 2026-12-01):**
+
+1. Read permission:
+   * (a) `gmail.readonly`, requested only when a student turns on reply
+     tracking (incremental consent);
+   * (b) `gmail.metadata` only;
+   * (c) no automatic reading.
+
+   **Chosen: (a).** Each message is processed on its own, and only the result
+   is kept: never a copy of the mailbox. It is free while the Google app is
+   in Testing mode. A public launch needs Google's annual security
+   assessment for this restricted scope.
+2. Classifier:
+   * (a) deterministic, explainable rules only, with uncertain replies going
+     to manual review;
+   * (b) rules plus an LLM fallback.
+
+   **Chosen: (a).** Nothing leaves the server, and it costs nothing.
+3. Checking:
+   * (a) an incremental Gmail history check every 15 minutes per opted-in
+     account;
+   * (b) only when the student clicks.
+
+   **Chosen: (a).**
+4. Follow-ups:
+   * (a) one per professor, after 3 recipient-local working days, needing
+     fresh approval;
+   * (b) up to two.
+
+   **Chosen: (a).**
+
+**Carried over from ADR-030:**
+
+* An explicit "stop" suppresses the address for the receiving student only,
+  through a new per-student `stop` reason (QA recommended global).
+* Automatic promotion to Established is switched on only once bounce and
+  stop signals are real.
+
+The plan and slices are in `docs/plan-phase-11.md`.
