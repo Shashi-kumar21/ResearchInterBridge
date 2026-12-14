@@ -991,6 +991,82 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=27,
+        name="reply_tracking",
+        statements=(
+            # ADR-031. Gmail's thread id for each sent email, so replies are
+            # matched by thread (and by In-Reply-To/References), never by subject.
+            "ALTER TABLE email_sends ADD COLUMN gmail_thread_id TEXT",
+            "CREATE INDEX IF NOT EXISTS idx_email_sends_thread ON email_sends (gmail_thread_id) "
+            "WHERE gmail_thread_id IS NOT NULL",
+            # Opt-in reply tracking per account. The read scope is requested only
+            # when the student turns it on; history_id is the Gmail history
+            # cursor (set by the worker in 11b).
+            "ALTER TABLE connected_email_accounts ADD COLUMN reply_tracking INTEGER NOT NULL "
+            "DEFAULT 0 CHECK (reply_tracking IN (0, 1))",
+            "ALTER TABLE connected_email_accounts ADD COLUMN history_id TEXT",
+            "ALTER TABLE connected_email_accounts ADD COLUMN read_granted_at TEXT",
+            # Which flow an OAuth state belongs to, and for 'read' the account it
+            # must come back as (the same Google account).
+            "ALTER TABLE oauth_states ADD COLUMN purpose TEXT NOT NULL DEFAULT 'send' "
+            "CHECK (purpose IN ('send', 'read'))",
+            "ALTER TABLE oauth_states ADD COLUMN account_id INTEGER",
+            # One row per classified reply. No body, no attachment, no other
+            # recipients: ids, the class, the rules that fired and their canonical
+            # phrases only (QA answer 2 on #74). Kept 12 months (sweep in 11b).
+            """
+            CREATE TABLE IF NOT EXISTS email_replies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                send_id INTEGER REFERENCES email_sends (id) ON DELETE CASCADE,
+                account_id INTEGER
+                    REFERENCES connected_email_accounts (id) ON DELETE SET NULL,
+                gmail_message_id TEXT NOT NULL UNIQUE,
+                gmail_thread_id TEXT,
+                class TEXT NOT NULL CHECK (class IN ('positive', 'meeting', 'documents',
+                    'neutral', 'rejection', 'out_of_office', 'bounce', 'stop', 'needs_review')),
+                confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+                rules_json TEXT NOT NULL DEFAULT '[]',
+                evidence_json TEXT NOT NULL DEFAULT '[]',
+                bounce_status TEXT,
+                received_at TEXT NOT NULL,
+                reviewed INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_email_replies_user ON email_replies "
+            "(user_id, received_at)",
+            "CREATE INDEX IF NOT EXISTS idx_email_replies_send ON email_replies (send_id)",
+        ),
+    ),
+    Migration(
+        version=28,
+        name="suppression_sources",
+        statements=(
+            # ADR-030/031 and QA B3 on #74. A per-student 'stop' reason, and the
+            # source of every entry so that "Change class" removes exactly what
+            # the classifier added. A CHECK change needs a table rebuild.
+            """
+            CREATE TABLE suppressed_addresses_v28 (
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                address TEXT NOT NULL CHECK (address = lower(trim(address))),
+                reason TEXT NOT NULL
+                    CHECK (reason IN ('opt_out', 'rejection', 'not_interested', 'stop')),
+                created_at TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'classifier')),
+                reply_id INTEGER REFERENCES email_replies (id) ON DELETE SET NULL,
+                PRIMARY KEY (user_id, address)
+            )
+            """,
+            "INSERT INTO suppressed_addresses_v28 (user_id, address, reason, created_at) "
+            "SELECT user_id, address, reason, created_at FROM suppressed_addresses",
+            "DROP TABLE suppressed_addresses",
+            "ALTER TABLE suppressed_addresses_v28 RENAME TO suppressed_addresses",
+            "CREATE INDEX IF NOT EXISTS idx_suppressed_reply ON suppressed_addresses (reply_id) "
+            "WHERE reply_id IS NOT NULL",
+        ),
+    ),
 )
 
 

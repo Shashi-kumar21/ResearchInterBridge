@@ -9,6 +9,8 @@ import {
   ApiError,
   disconnectEmailAccount,
   isGoogleAuthorizationUrl,
+  disableReplyTracking,
+  enableReplyTracking,
   listEmailAccounts,
   resumeAccountSends,
   startGmailConnection,
@@ -29,6 +31,9 @@ const CALLBACK_ERRORS: Readonly<Record<string, string>> = {
     "Google did not grant permission to send email. Click Connect again and leave “Send email on your behalf” ticked.",
   oauth_email_unverified: "That Google account’s email address is not verified, so it cannot be used.",
   oauth_failed: "Google sign-in did not finish. Please try again.",
+  oauth_read_not_granted: "Google did not grant read access, so reply tracking stays off. Sending still works.",
+  oauth_wrong_account:
+    "You signed in with a different Google account. Use the account you are turning reply tracking on for.",
   email_account_taken:
     "That Gmail account is already connected to another student here. Each Gmail account can belong to one student only.",
   session_expired: "Your session expired during Google sign-in. Sign in again, then connect.",
@@ -54,7 +59,11 @@ function takeCallbackStatus(): { readonly notice: string | null; readonly error:
   if (code !== null) {
     return { notice: null, error: CALLBACK_ERRORS[code] ?? "Google sign-in did not finish. Please try again." };
   }
-  return { notice: connected === "connected" ? "Gmail account connected. You can now pick it on each draft." : null, error: null };
+  const notices: Readonly<Record<string, string>> = {
+    connected: "Gmail account connected. You can now pick it on each draft.",
+    tracking_on: "Reply tracking is on. New replies to your emails will appear within about 15 minutes.",
+  };
+  return { notice: notices[connected ?? ""] ?? null, error: null };
 }
 
 /** "Send only" when the grant is exactly the send scope (the server refuses anything wider). */
@@ -150,6 +159,61 @@ export function AccountsManager() {
       .then(() => {
         setAccounts((current) => current.filter((item) => item.id !== account.id));
         setNotice(`${account.email} disconnected and its access revoked.`);
+      })
+      .catch(fail)
+      .finally(() => setBusy(false));
+  }
+
+  function trackingOn(account: EmailAccount): void {
+    setBusy(true);
+    setError(null);
+    enableReplyTracking(account.id)
+      .then((result) => {
+        if (result.authorization_url) {
+          if (!isGoogleAuthorizationUrl(result.authorization_url)) {
+            setError("The server returned an unexpected sign-in address, so it was not opened.");
+            setBusy(false);
+            return;
+          }
+          // Google asks once for read access; the send permission stays.
+          window.location.assign(result.authorization_url);
+          return;
+        }
+        setAccounts((current) => current.map((item) => (item.id === account.id ? { ...item, reply_tracking: true } : item)));
+        setNotice(`Reply tracking is on for ${account.email}.`);
+        setBusy(false);
+      })
+      .catch((failure: unknown) => {
+        fail(failure);
+        setBusy(false);
+      });
+  }
+
+  function trackingOff(account: EmailAccount): void {
+    setBusy(true);
+    setError(null);
+    disableReplyTracking(account.id)
+      .then((updated) => {
+        setAccounts((current) => current.map((item) => (item.id === account.id ? { ...item, ...updated } : item)));
+        setNotice(`Reply tracking is off for ${account.email}. Nothing more will be read; sending still works.`);
+      })
+      .catch(fail)
+      .finally(() => setBusy(false));
+  }
+
+  function removeReadPermission(account: EmailAccount): void {
+    const ok = window.confirm(
+      `Google can only remove read access together with send access. This disconnects ${account.email}; you can then reconnect it for sending only. Approvals on drafts sending from it are cleared. Continue?`,
+    );
+    if (!ok) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    disconnectEmailAccount(account.id)
+      .then(() => {
+        setAccounts((current) => current.filter((item) => item.id !== account.id));
+        setNotice(`${account.email} was disconnected and all its access revoked. Connect it again to send (send only).`);
       })
       .catch(fail)
       .finally(() => setBusy(false));
@@ -252,6 +316,49 @@ export function AccountsManager() {
                     because of this account.{" "}
                     {account.needs_reauth ? "Reconnect it, then resume." : "You can resume now."}
                   </p>
+                ) : null}
+                {enabled && !account.needs_reauth ? (
+                  <div className="reply-tracking" data-testid={`tracking-${account.id}`}>
+                    <p className="hint">
+                      <strong>Reply tracking {account.reply_tracking ? "is on" : "is off"}.</strong>{" "}
+                      When on, we check every 15 minutes for replies in conversations you started from
+                      this app, plus delivery-failure notices. We keep only the type of reply and why
+                      (a fixed phrase from our rules), never the email text. Nothing else in your inbox
+                      is read.
+                    </p>
+                    {account.reply_tracking ? (
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        disabled={busy}
+                        aria-label={`Turn off reply tracking for ${account.email}`}
+                        onClick={() => trackingOff(account)}
+                      >
+                        Turn off reply tracking
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy}
+                        aria-label={`Turn on reply tracking for ${account.email}`}
+                        onClick={() => trackingOn(account)}
+                      >
+                        Turn on reply tracking
+                      </button>
+                    )}
+                    {account.read_permission ? (
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        disabled={busy}
+                        aria-label={`Remove read permission for ${account.email}`}
+                        onClick={() => removeReadPermission(account)}
+                      >
+                        Remove read permission
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null}
                 {account.paused_sends && !account.needs_reauth ? (
                   <button

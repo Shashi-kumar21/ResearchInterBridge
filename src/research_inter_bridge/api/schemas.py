@@ -722,6 +722,9 @@ class EmailAccountOut(BaseModel):
     sent_last_24h: int = 0
     #: Sends paused because of this account (reconnect, then resume all).
     paused_sends: int = 0
+    #: Reply tracking is on (ADR-031), and whether Google granted read access.
+    reply_tracking: bool = False
+    read_permission: bool = False
 
 
 class EmailAccountListOut(BaseModel):
@@ -732,6 +735,13 @@ class EmailAccountListOut(BaseModel):
 
 class OAuthStartOut(BaseModel):
     authorization_url: str
+
+
+class ReplyTrackingOut(BaseModel):
+    """Either tracking is now on, or Google must be asked once for read access."""
+
+    enabled: bool
+    authorization_url: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -805,7 +815,7 @@ class SuppressionRequest(_StrictModel):
 
 class SuppressionOut(BaseModel):
     address: str
-    reason: Literal["opt_out", "rejection", "not_interested"]
+    reason: Literal["opt_out", "rejection", "not_interested", "stop"]
     created_at: str
 
 

@@ -46,8 +46,13 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105 - an endpoint, n
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 SCOPE_SEND = "https://www.googleapis.com/auth/gmail.send"
 REQUESTED_SCOPES = ("openid", "email", SCOPE_SEND)
+#: Reply tracking (ADR-031): requested only when the student opts in, through
+#: incremental consent, on top of the send-only grant.
+SCOPE_READ = "https://www.googleapis.com/auth/gmail.readonly"
 #: Google may echo these identity scopes in addition to the requested ones.
 ALLOWED_SCOPES = frozenset({*REQUESTED_SCOPES, "https://www.googleapis.com/auth/userinfo.email"})
+#: Never anything wider than send + read-only + identity (QA on #74).
+READ_ALLOWED_SCOPES = frozenset({*ALLOWED_SCOPES, SCOPE_READ})
 ISSUERS = frozenset({"https://accounts.google.com", "accounts.google.com"})
 STATE_TTL = timedelta(minutes=10)
 HTTP_TIMEOUT_SECONDS = 10.0
@@ -84,6 +89,8 @@ def start(
     session_token: str,
     redirect_uri: str | None = None,
     now: datetime | None = None,
+    purpose: str = "send",
+    account_id: int | None = None,
 ) -> OAuthStart:
     """Begin a connection: store single-use state and PKCE, return Google's URL."""
 
@@ -99,7 +106,7 @@ def start(
         connection.execute("DELETE FROM oauth_states WHERE expires_at <= ?", (moment.isoformat(),))
         connection.execute(
             "INSERT INTO oauth_states (state_hash, user_id, session_hash, verifier_enc, "
-            "redirect_uri, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "redirect_uri, expires_at, purpose, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 _sha(state),
                 user_id,
@@ -107,6 +114,8 @@ def start(
                 vault.encrypt(verifier),
                 uri,
                 (moment + STATE_TTL).isoformat(),
+                purpose,
+                account_id,
             ),
         )
     query = urllib.parse.urlencode(
@@ -114,15 +123,30 @@ def start(
             "response_type": "code",
             "client_id": settings.google_client_id or "",
             "redirect_uri": uri,
-            "scope": " ".join(REQUESTED_SCOPES),
+            "scope": " ".join(
+                (*REQUESTED_SCOPES, SCOPE_READ) if purpose == "read" else REQUESTED_SCOPES
+            ),
             "state": state,
             "code_challenge": _challenge(verifier),
             "code_challenge_method": "S256",
             "access_type": "offline",
             "prompt": "consent",
+            # Incremental consent keeps the send grant when adding read access.
+            **({"include_granted_scopes": "true"} if purpose == "read" else {}),
         }
     )
     return OAuthStart(authorization_url=f"{AUTH_URL}?{query}")
+
+
+def purpose_of(connection: sqlite3.Connection, state: str | None) -> str:
+    """Which flow a state belongs to ('send' or 'read'), without consuming it."""
+
+    if not state:
+        return "send"
+    row = connection.execute(
+        "SELECT purpose FROM oauth_states WHERE state_hash = ?", (_sha(state),)
+    ).fetchone()
+    return "send" if row is None else str(row[0])
 
 
 def callback(
@@ -189,12 +213,19 @@ def callback(
 
     granted = frozenset(str(payload.get("scope", "")).split())
     refresh = payload.get("refresh_token")
+    reading = str(row["purpose"]) == "read"
     try:
-        if SCOPE_SEND not in granted or not granted <= ALLOWED_SCOPES:
+        allowed = READ_ALLOWED_SCOPES if reading else ALLOWED_SCOPES
+        if SCOPE_SEND not in granted or not granted <= allowed:
             raise EmailAccountError(
                 "the Gmail permission granted is not 'send email only'; connect again and "
                 "allow sending.",
                 code="oauth_scope_invalid",
+            )
+        if reading and SCOPE_READ not in granted:
+            raise EmailAccountError(
+                "Google did not grant read access, so reply tracking stays off.",
+                code="oauth_read_not_granted",
             )
         if not isinstance(refresh, str) or not refresh:
             raise EmailAccountError(
@@ -204,16 +235,30 @@ def callback(
             )
         claims = _id_token_claims(payload.get("id_token"), settings)
     except EmailAccountError:
-        # Never leave a grant we refused alive at Google (QA n1 on #57).
-        _revoke_issued(payload, post)
+        # Never leave a grant we refused alive at Google (QA n1 on #57). Not for
+        # the read flow: a revoke drops the whole grant, so it would also cut
+        # off sending from an account that works (QA B1 on #74).
+        if not reading:
+            _revoke_issued(payload, post)
         raise
+    if reading:
+        expected = connection.execute(
+            "SELECT google_sub FROM connected_email_accounts WHERE id = ? AND user_id = ?",
+            (row["account_id"], user_id),
+        ).fetchone()
+        if expected is None or str(expected[0]) != claims["sub"]:
+            raise EmailAccountError(
+                "you signed in with a different Google account; use the account you are "
+                "turning reply tracking on for.",
+                code="oauth_wrong_account",
+            )
     expires_in = payload.get("expires_in")
     expires_at = (
         (moment + timedelta(seconds=int(expires_in))).isoformat()
         if isinstance(expires_in, int)
         else None
     )
-    return email_accounts.save_account(
+    saved = email_accounts.save_account(
         connection,
         vault,
         user_id=user_id,
@@ -224,6 +269,11 @@ def callback(
         scopes=tuple(sorted(granted)),
         token_expires_at=expires_at,
     )
+    if reading:
+        return email_accounts.set_reply_tracking(
+            connection, user_id=user_id, account_id=saved.id, enabled=True
+        )
+    return saved
 
 
 def _revoke_issued(payload: Mapping[str, object], post: HttpPost | None) -> None:

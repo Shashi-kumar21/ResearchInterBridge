@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from . import db
 from .errors import SendError
 
-STUDENT_REASONS = ("opt_out", "rejection", "not_interested")
+STUDENT_REASONS = ("opt_out", "rejection", "not_interested", "stop")
 GLOBAL_REASONS = ("hard_bounce", "complaint", "stop")
 _ADDRESS = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 

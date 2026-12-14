@@ -208,5 +208,58 @@ describe("AccountsManager", () => {
     expect(screen.queryByRole("button", { name: /Resume all/ })).toBeNull();
     expect(screen.getByTestId("usage-3")).toHaveTextContent("Fully warmed up: up to 20 emails a day");
   });
+
+  it("explains reply tracking and asks Google once for read access", async () => {
+    listing([{ ...ACCOUNT, reply_tracking: false, read_permission: false }]);
+    const base = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/reply-tracking") && init?.method === "POST"
+        ? Promise.resolve(json({ enabled: false, authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?scope=read" }))
+        : base!(input, init),
+    );
+    const user = userEvent.setup();
+    render(<AccountsManager />);
+
+    const panel = await screen.findByTestId("tracking-3");
+    expect(panel).toHaveTextContent("Reply tracking is off.");
+    expect(panel).toHaveTextContent("never the email text");
+    expect(screen.queryByRole("button", { name: /Remove read permission/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Turn on reply tracking for asha.rao@gmail.com" }));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?scope=read"));
+  });
+
+  it("turns tracking off without disconnecting, and removing read permission is a confirmed disconnect", async () => {
+    listing([{ ...ACCOUNT, reply_tracking: true, read_permission: true }]);
+    const base = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/reply-tracking") && init?.method === "DELETE"
+        ? Promise.resolve(json({ ...ACCOUNT, reply_tracking: false, read_permission: true }))
+        : base!(input, init),
+    );
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    const user = userEvent.setup();
+    render(<AccountsManager />);
+
+    await user.click(await screen.findByRole("button", { name: "Turn off reply tracking for asha.rao@gmail.com" }));
+    expect(await screen.findByText(/Nothing more will be read; sending still works./)).toBeVisible();
+    expect(screen.getByTestId("tracking-3")).toHaveTextContent("Reply tracking is off.");
+
+    await user.click(screen.getByRole("button", { name: "Remove read permission for asha.rao@gmail.com" }));
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/only remove read access together with send access/);
+    expect(fetchMock.mock.calls.some(([url, init]) => String(url).match(/email-accounts\/3$/) && (init as RequestInit)?.method === "DELETE")).toBe(false);
+  });
+
+  it("shows the reply-tracking callback result", async () => {
+    window.history.replaceState(null, "", "/accounts?gmail=tracking_on");
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...window.location, href: "http://localhost:3000/accounts?gmail=tracking_on", assign },
+    });
+    listing([ACCOUNT]);
+    render(<AccountsManager />);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Reply tracking is on.");
+  });
 });
 

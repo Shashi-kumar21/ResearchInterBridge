@@ -54,7 +54,8 @@ its own `docs/audit/<slice>.md` covering the five priorities.
     consent flow;
   * the callback checks that `gmail.readonly` was granted and refuses any
     wider scope;
-  * `DELETE` revokes the read access and clears the cursor.
+  * `DELETE` turns tracking off: reading stops and the cursor is deleted,
+    with **no** Google revoke.
 * Accounts page: a **Reply tracking** switch per account that explains what
   is read and what is kept.
 

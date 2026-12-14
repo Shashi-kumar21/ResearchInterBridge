@@ -302,7 +302,7 @@ def deliver(
         prepared = recheck(connection, row, now=moment)
         vault = email_accounts.vault_from_settings(settings)
         handed_over = True
-        gmail_id = gmail_send.send(
+        sent = gmail_send.send_full(
             connection,
             vault,
             settings,
@@ -331,9 +331,9 @@ def deliver(
         return _finish(connection, row, status, "internal_error", moment)
     with db.transaction(connection):
         connection.execute(
-            "UPDATE email_sends SET status = 'sent', gmail_message_id = ?, error_code = NULL, "
-            "updated_at = ? WHERE id = ? AND status = 'sending'",
-            (gmail_id, _iso(moment), send_id),
+            "UPDATE email_sends SET status = 'sent', gmail_message_id = ?, gmail_thread_id = ?, "
+            "error_code = NULL, updated_at = ? WHERE id = ? AND status = 'sending'",
+            (sent.message_id, sent.thread_id, _iso(moment), send_id),
         )
         _audit(
             connection,
@@ -344,7 +344,7 @@ def deliver(
                 "draft_id": int(row["draft_id"]),
                 "version_no": int(row["version_no"]),
                 "content_sha256": str(row["content_sha256"]),
-                "gmail_message_id": gmail_id,
+                "gmail_message_id": sent.message_id,
             },
         )
     return "sent"
