@@ -1067,6 +1067,16 @@ MIGRATIONS: tuple[Migration, ...] = (
             "WHERE reply_id IS NOT NULL",
         ),
     ),
+    Migration(
+        version=29,
+        name="reply_check_schedule",
+        statements=(
+            # ADR-031 / 11b. When the account was last checked (at most every 15
+            # minutes, success or not) and an index for the retention sweep.
+            "ALTER TABLE connected_email_accounts ADD COLUMN reply_checked_at TEXT",
+            "CREATE INDEX IF NOT EXISTS idx_email_replies_received ON email_replies (received_at)",
+        ),
+    ),
 )
 
 

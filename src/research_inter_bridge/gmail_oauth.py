@@ -215,7 +215,25 @@ def callback(
     refresh = payload.get("refresh_token")
     reading = str(row["purpose"]) == "read"
     try:
-        allowed = READ_ALLOWED_SCOPES if reading else ALLOWED_SCOPES
+        if not isinstance(refresh, str) or not refresh:
+            raise EmailAccountError(
+                "Google did not return a long-lived token; remove the app's access in your "
+                "Google account and connect again.",
+                code="oauth_failed",
+            )
+        claims = _id_token_claims(payload.get("id_token"), settings)
+        # A send-flow reconnect of an account that already granted read access
+        # may come back with gmail.readonly too; accept it for the same Google
+        # account instead of refusing (and revoking) the whole grant (QA n2 on #75).
+        already_reads = (
+            connection.execute(
+                "SELECT 1 FROM connected_email_accounts WHERE user_id = ? AND google_sub = ? "
+                "AND (' ' || scopes || ' ') LIKE ?",
+                (user_id, claims["sub"], f"% {SCOPE_READ} %"),
+            ).fetchone()
+            is not None
+        )
+        allowed = READ_ALLOWED_SCOPES if reading or already_reads else ALLOWED_SCOPES
         if SCOPE_SEND not in granted or not granted <= allowed:
             raise EmailAccountError(
                 "the Gmail permission granted is not 'send email only'; connect again and "
@@ -227,13 +245,6 @@ def callback(
                 "Google did not grant read access, so reply tracking stays off.",
                 code="oauth_read_not_granted",
             )
-        if not isinstance(refresh, str) or not refresh:
-            raise EmailAccountError(
-                "Google did not return a long-lived token; remove the app's access in your "
-                "Google account and connect again.",
-                code="oauth_failed",
-            )
-        claims = _id_token_claims(payload.get("id_token"), settings)
     except EmailAccountError:
         # Never leave a grant we refused alive at Google (QA n1 on #57). Not for
         # the read flow: a revoke drops the whole grant, so it would also cut
@@ -247,6 +258,9 @@ def callback(
             (row["account_id"], user_id),
         ).fetchone()
         if expected is None or str(expected[0]) != claims["sub"]:
+            # The new token belongs to another Google account, so revoking it
+            # cannot touch the connected one (QA n1 on #75).
+            _revoke_issued(payload, post)
             raise EmailAccountError(
                 "you signed in with a different Google account; use the account you are "
                 "turning reply tracking on for.",
@@ -272,6 +286,11 @@ def callback(
     if reading:
         return email_accounts.set_reply_tracking(
             connection, user_id=user_id, account_id=saved.id, enabled=True
+        )
+    if SCOPE_READ not in granted and saved.reply_tracking:
+        # The new grant no longer reads: tracking cannot continue.
+        return email_accounts.set_reply_tracking(
+            connection, user_id=user_id, account_id=saved.id, enabled=False
         )
     return saved
 

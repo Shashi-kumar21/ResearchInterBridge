@@ -55,6 +55,7 @@ from . import (
     mime,
     plans,
     profiles,
+    reply_check,
     schedule,
     sendpolicy,
     suppression,
@@ -76,6 +77,8 @@ STALE_AFTER = timedelta(minutes=5)
 POLL_SECONDS = 5.0
 #: Sweep for stale rows every this many polls (about once a minute).
 RECOVER_EVERY = 12
+#: Retention sweep for reply rows about once a day (and at start-up).
+SWEEP_EVERY = 12 * 60 * 24
 BATCH = 10
 #: The Free plan cap, used when no settings are passed (tests).
 DEFAULT_PLAN_CAP = 20
@@ -454,16 +457,21 @@ def run_once(
 async def run_forever(settings: Settings, stop: asyncio.Event) -> None:
     """The lifespan task: poll every few seconds until ``stop`` is set."""
 
-    def tick(recover: bool) -> None:
+    def tick(recover: bool, sweep: bool) -> None:
         with db.session(settings.database_path) as connection:
             if recover:
                 recover_stale(connection)
+                # Reply checks (ADR-031): about once a minute, each account at most
+                # every 15 minutes.
+                reply_check.run_due(connection, settings)
+            if sweep:
+                reply_check.sweep(connection)
             run_once(connection, settings)
 
     polls = 0
     while not stop.is_set():
         try:
-            await asyncio.to_thread(tick, polls % RECOVER_EVERY == 0)
+            await asyncio.to_thread(tick, polls % RECOVER_EVERY == 0, polls % SWEEP_EVERY == 0)
         except Exception:  # noqa: BLE001 - keep polling; the error is logged
             logger.exception("send worker tick failed")
         polls += 1
