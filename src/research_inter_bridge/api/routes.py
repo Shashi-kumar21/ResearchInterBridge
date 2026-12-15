@@ -19,6 +19,7 @@ from .. import (
     documents,
     email_accounts,
     facts,
+    followups,
     gmail_oauth,
     matching,
     parsing,
@@ -236,6 +237,10 @@ SEND_STATUS_CODES: dict[str, int] = {
     "too_late": status.HTTP_409_CONFLICT,
     "send_not_paused": status.HTTP_409_CONFLICT,
     "send_timezone_needed": status.HTTP_409_CONFLICT,
+    "follow_up_missing": status.HTTP_404_NOT_FOUND,
+    "follow_up_suppressed": status.HTTP_409_CONFLICT,
+    "follow_up_unverified": status.HTTP_409_CONFLICT,
+    "follow_up_already_sent": status.HTTP_409_CONFLICT,
     "recipient_suppressed": status.HTTP_409_CONFLICT,
     "invalid_suppression": status.HTTP_400_BAD_REQUEST,
     "suppression_missing": status.HTTP_404_NOT_FOUND,
@@ -2372,3 +2377,18 @@ def disable_reply_tracking(
         connection, user_id=account.user_id, account_id=account_id, enabled=False
     )
     return _email_account_out(updated, connection, account.user_id)
+
+
+@router.post(
+    "/drafts/{draft_id}/follow-up/skip",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+    tags=["drafts"],
+)
+def skip_follow_up(
+    draft_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> None:
+    """Decline the prepared follow-up; it will not be offered again for that email."""
+
+    _check_draft_budget(connection, account.user_id)
+    followups.skip(connection, user_id=account.user_id, draft_id=draft_id)

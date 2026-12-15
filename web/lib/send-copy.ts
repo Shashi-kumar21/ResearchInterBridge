@@ -64,6 +64,9 @@ const UNSENT: Readonly<Record<string, string>> = {
   cv_pdf_empty: "Not sent: the attached CV has no content.",
   internal_error: "Not sent because of an unexpected error. Try again.",
   recipient_suppressed: "Not sent: this address is on the do-not-contact list and can never be emailed again.",
+  follow_up_suppressed: "Not sent: the professor has already replied, or asked not to be contacted.",
+  follow_up_unverified: "Not sent: replies could not be checked recently, so we could not be sure there was no reply.",
+  follow_up_already_sent: "Not sent: a follow-up to this email has already been sent.",
 };
 
 /** Why a due send is waiting (Phase 10g guardrails). */

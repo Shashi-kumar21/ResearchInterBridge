@@ -441,7 +441,8 @@ describe("DraftStudio", () => {
 
     expect(await screen.findByText("Follow-up ready")).toBeVisible();
     await user.click(screen.getByRole("button", { name: /draft for Jane Doe/ }));
-    expect(await screen.findByTestId("follow-up-hint")).toHaveTextContent("same Gmail conversation");
+    expect(await screen.findByTestId("follow-up-hint")).toHaveTextContent("reply tracking found no reply");
+    expect(screen.getByRole("button", { name: "Skip this follow-up" })).toBeEnabled();
   });
 });
 

@@ -36,14 +36,27 @@ def sent(
     """An email to a professor in Germany, sent at ``at`` (default Monday 11 January 2027)."""
 
     user, draft_id, send = queued(connection, tmp_path, at - LATER)
+    # Reply tracking has covered the account since before the email went out (QA B1).
+    connection.execute(
+        "UPDATE connected_email_accounts SET reply_tracking = 1, tracking_since = ?",
+        ((at - timedelta(days=1)).isoformat(),),
+    )
     run(connection, tmp_path, at, FakeGoogle(send=(200, {"id": "g1", "threadId": "T1"})))
     connection.execute("UPDATE email_sends SET rfc_message_id = ? WHERE id = ?", (RFC, send.id))
     return user, draft_id, send.id
 
 
+def checked(connection: sqlite3.Connection, at: datetime) -> None:
+    """A full reply check just happened."""
+
+    connection.execute("UPDATE connected_email_accounts SET reply_ok_at = ?", (at.isoformat(),))
+
+
 def prepare(
-    connection: sqlite3.Connection, tmp_path: Path, at: datetime
+    connection: sqlite3.Connection, tmp_path: Path, at: datetime, *, fresh: bool = True
 ) -> list[followups.Outcome]:
+    if fresh:
+        checked(connection, at)
     return followups.prepare_due(connection, settings(tmp_path), now=at)
 
 
@@ -271,3 +284,190 @@ def test_follow_ups_are_exported(connection: sqlite3.Connection, tmp_path: Path)
 
     exported = export_account_data(connection, user)["follow_ups"]
     assert exported[0]["send_id"] == send_id and exported[0]["status"] == "prepared"
+
+
+# --------------------------------------------------------------------------- #
+# QA review of #78
+# --------------------------------------------------------------------------- #
+
+DUE = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
+
+
+def test_b1_no_follow_up_without_reply_tracking_covering_the_email(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    sent(connection, tmp_path)
+    connection.execute("UPDATE connected_email_accounts SET reply_tracking = 0")
+
+    assert [(o.status, o.reason) for o in prepare(connection, tmp_path, DUE)] == [
+        ("skipped", "not_tracked")
+    ]
+
+
+def test_b1_tracking_started_after_the_email_never_counts(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    sent(connection, tmp_path)
+    connection.execute(
+        "UPDATE connected_email_accounts SET tracking_since = ?",
+        ((MONDAY + timedelta(hours=1)).isoformat(),),
+    )
+
+    assert [o.reason for o in prepare(connection, tmp_path, DUE)] == ["not_tracked"]
+
+
+def test_b1_a_stale_check_waits_without_recording(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    sent(connection, tmp_path)
+    checked(connection, DUE - timedelta(hours=3))
+
+    outcomes = prepare(connection, tmp_path, DUE, fresh=False)
+
+    assert [(o.status, o.reason) for o in outcomes] == [("waiting", "check_stale")]
+    assert connection.execute("SELECT COUNT(*) FROM follow_ups").fetchone()[0] == 0
+    assert [o.status for o in prepare(connection, tmp_path, DUE + timedelta(hours=1))] == [
+        "prepared"
+    ]
+
+
+def test_b2_old_emails_are_not_followed_up(connection: sqlite3.Connection, tmp_path: Path) -> None:
+    sent(connection, tmp_path)
+
+    assert [
+        (o.status, o.reason) for o in prepare(connection, tmp_path, MONDAY + timedelta(days=31))
+    ] == [("skipped", "too_old")]
+
+
+def test_b2_a_return_date_extends_the_age_limit(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    user, _, send_id = sent(connection, tmp_path)
+    reply(connection, user, send_id, "out_of_office", return_date="2027-02-20")
+
+    assert [
+        o.status for o in prepare(connection, tmp_path, datetime(2027, 2, 22, 8, 0, tzinfo=UTC))
+    ] == ["prepared"]
+
+
+def test_b3_only_one_follow_up_can_be_sent_even_after_an_edit(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    from research_inter_bridge.errors import SendError
+
+    base = datetime.now(UTC)
+    user, draft_id, _ = sent(connection, tmp_path, base)
+    at = base + timedelta(days=10)
+    prepare(connection, tmp_path, at)
+    approve_and_queue(connection, user, draft_id, at)
+    run(
+        connection,
+        tmp_path,
+        at + LATER + timedelta(minutes=5),
+        FakeGoogle(send=(200, {"id": "g2", "threadId": "T1"})),
+    )
+    current = drafts.get_draft(connection, user_id=user, draft_id=draft_id).current
+    drafts.edit(
+        connection,
+        user_id=user,
+        draft_id=draft_id,
+        subject=current.subject,
+        body=current.body + "\nThanks.",
+    )
+
+    with pytest.raises(SendError) as excinfo:
+        approve_and_queue(connection, user, draft_id, at + timedelta(hours=1))
+
+    assert excinfo.value.code == "follow_up_already_sent"
+
+
+def test_b4_an_absurd_return_date_is_ignored_and_a_bad_row_never_stops_the_rest(
+    connection: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert reply_check._return_iso((9999, 12, 31), MONDAY) is None
+    assert followups._sane_return("9999-12-31", MONDAY) is None
+    user, _, send_id = sent(connection, tmp_path)
+    reply(connection, user, send_id, "out_of_office", return_date="9999-12-31")
+    assert [o.status for o in prepare(connection, tmp_path, DUE)] == ["prepared"]
+
+    calls: list[int] = []
+
+    def boom(connection, row, moment, closures):  # type: ignore[no-untyped-def]
+        calls.append(int(row["id"]))
+        raise OverflowError("date value out of range")
+
+    connection.execute("DELETE FROM follow_ups")
+    monkeypatch.setattr(followups, "_prepare_one", boom)
+    assert prepare(connection, tmp_path, DUE) == []  # logged, not raised
+    assert calls == [send_id]
+
+
+def test_b5_the_salutation_and_signature_follow_the_first_email(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    user, draft_id, _ = sent(connection, tmp_path)
+    connection.execute("UPDATE faculty_members SET title = 'Research Scientist'")
+    connection.execute(
+        "UPDATE student_profiles SET preferred_name = 'Ash' WHERE user_id = ?", (user,)
+    )
+
+    prepare(connection, tmp_path, DUE)
+
+    body = drafts.get_draft(connection, user_id=user, draft_id=draft_id).current.body
+    assert body.startswith("Dear Jane Doe,") and body.endswith("Best regards,\nAsh")
+
+
+def test_b6_the_thread_id_is_used_only_from_the_same_mailbox(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    _, _, send_id = sent(connection, tmp_path)
+    account = connection.execute(
+        "SELECT sender_account_id FROM email_sends WHERE id = ?", (send_id,)
+    ).fetchone()[0]
+
+    assert followups.thread_headers(connection, send_id, account) == (RFC, "T1")
+    assert followups.thread_headers(connection, send_id, account + 1) == (RFC, None)
+
+
+def test_n1_one_universitys_closure_does_not_delay_others() -> None:
+    closure = followups.schedule.Closure(
+        start=date(2027, 1, 12), end=date(2027, 2, 3), label="x", university="other university"
+    )
+    assert (
+        followups.due_at(
+            MONDAY, BERLIN, country_code="DE", university="example university", closures=(closure,)
+        )
+        == DUE
+    )
+    later = followups.due_at(
+        MONDAY, BERLIN, country_code="DE", university="other university", closures=(closure,)
+    )
+    assert later > DUE
+
+
+def test_n2_a_reply_to_any_email_to_that_professor_suppresses_it(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    user, draft_id, send_id = sent(connection, tmp_path)
+    connection.execute(
+        "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, message_id, "
+        "status, send_after, created_at, updated_at, claimed_at) "
+        "VALUES (?, ?, 0, 'old', '<old@x>', 'sent', 't', 't', 't', ?)",
+        (user, draft_id, (MONDAY - timedelta(days=60)).isoformat()),
+    )
+    other = int(connection.execute("SELECT MAX(id) FROM email_sends").fetchone()[0])
+    reply(connection, user, other, "positive")
+
+    assert followups.blocking_reason(connection, user_id=user, send_id=send_id) == "reply_received"
+
+
+def test_n6_the_candidate_query_uses_the_claimed_index(connection: sqlite3.Connection) -> None:
+    plan = " ".join(
+        str(tuple(r))
+        for r in connection.execute(
+            "EXPLAIN QUERY PLAN SELECT s.id FROM email_sends AS s WHERE s.claimed_at IS NOT NULL "
+            "AND s.claimed_at >= ? AND s.claimed_at <= ? AND s.status = 'sent'",
+            ("a", "b"),
+        )
+    )
+    assert "claimed" in plan

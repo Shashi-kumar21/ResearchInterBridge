@@ -279,13 +279,17 @@ def _return_iso(value: tuple[int, ...] | None, received: datetime) -> str | None
         return None
     try:
         if len(value) == 3:
-            return date(value[0], value[1], value[2]).isoformat()
-        candidate = date(received.year, value[0], value[1])
-        if candidate < received.date():
-            candidate = date(received.year + 1, value[0], value[1])
-        return candidate.isoformat()
-    except ValueError:
+            candidate = date(value[0], value[1], value[2])
+        else:
+            candidate = date(received.year, value[0], value[1])
+            if candidate < received.date():
+                candidate = date(received.year + 1, value[0], value[1])
+    except (ValueError, OverflowError):
         return None
+    # Ignore absurd dates ("back on 9999-12-31"; QA B4 on #78).
+    if not received.date() <= candidate <= (received + timedelta(days=180)).date():
+        return None
+    return candidate.isoformat()
 
 
 def check_account(
@@ -312,12 +316,25 @@ def check_account(
         connection, vault, user_id=user_id, account_id=account_id
     )
 
-    def stamp(history_id: object | None) -> None:
+    def stamp(history_id: object | None, *, ok: bool = False, fresh: bool = False) -> None:
+        """Record the check. ``ok``: history was read fully. ``fresh``: a new cursor
+        started, so nothing before now is covered."""
+
         with db.transaction(connection):
             connection.execute(
                 "UPDATE connected_email_accounts SET reply_checked_at = ?, "
-                "history_id = COALESCE(?, history_id) WHERE id = ?",
-                (moment.isoformat(), None if history_id is None else str(history_id), account_id),
+                "history_id = COALESCE(?, history_id), "
+                "reply_ok_at = CASE WHEN ? THEN ? ELSE reply_ok_at END, "
+                "tracking_since = CASE WHEN ? THEN ? ELSE tracking_since END WHERE id = ?",
+                (
+                    moment.isoformat(),
+                    None if history_id is None else str(history_id),
+                    ok,
+                    moment.isoformat(),
+                    fresh,
+                    moment.isoformat(),
+                    account_id,
+                ),
             )
 
     try:
@@ -357,7 +374,7 @@ def check_account(
         fresh = restart()
         if fresh is None:
             return lose_tracking()
-        stamp(fresh or None)
+        stamp(fresh or None, ok=bool(fresh), fresh=bool(fresh))
         result.status = "started"
         return result
 
@@ -404,7 +421,8 @@ def check_account(
             fresh = restart()
             if fresh is None:
                 return lose_tracking()
-            stamp(fresh or None)
+            # Earlier history is gone: coverage starts again from now.
+            stamp(fresh or None, ok=bool(fresh), fresh=bool(fresh))
             result.status = "restarted"
             return result
         if status == 403 and _insufficient(payload):
@@ -511,7 +529,8 @@ def check_account(
                         own_transaction=False,
                     )
             result.processed += 1
-    stamp(latest)
+    # A cut-off history read did not see everything, so it is not a full check.
+    stamp(latest, ok=not page_token)
     return result
 
 

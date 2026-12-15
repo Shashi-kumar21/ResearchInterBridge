@@ -283,9 +283,15 @@ def recheck(connection: sqlite3.Connection, row: sqlite3.Row, *, now: datetime) 
         # A follow-up is re-checked here too: any reply, bounce or stop since it
         # was prepared cancels it (Phase 11d).
         followups.require_still_wanted(
-            connection, user_id=user_id, send_id=version.follow_up_of_send_id
+            connection,
+            user_id=user_id,
+            send_id=version.follow_up_of_send_id,
+            now=now,
+            exclude_send_id=int(row["id"]),
         )
-        in_reply_to, thread_id = followups.thread_headers(connection, version.follow_up_of_send_id)
+        in_reply_to, thread_id = followups.thread_headers(
+            connection, version.follow_up_of_send_id, account.id
+        )
     raw = mime.build(
         from_name=name,
         from_address=account.email,

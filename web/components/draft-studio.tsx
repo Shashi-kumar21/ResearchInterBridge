@@ -17,6 +17,7 @@ import {
   listEmailAccounts,
   saveDraft,
   setDraftSender,
+  skipFollowUp,
   withdrawDraftApproval,
   type DraftSummary,
   type EmailAccount,
@@ -378,11 +379,32 @@ export function DraftStudio() {
             {draft.current.cv_version_id ? "CV attached" : "no CV attached"}
           </p>
           {draft.current.follow_up_of_send_id ? (
-            <p className="hint" data-testid="follow-up-hint">
-              This is a follow-up to your earlier email, prepared after three working days without a
-              reply. It goes in the same Gmail conversation once you approve and send it. Edit or skip it
-              as you like; nothing is sent without your approval.
-            </p>
+            <div data-testid="follow-up-hint">
+              <p className="hint">
+                This is a follow-up to your earlier email, prepared after three working days in which reply
+                tracking found no reply. It goes in the same conversation once you approve and send it. Edit
+                it, or skip it; nothing is sent without your approval.
+              </p>
+              <button
+                type="button"
+                className="button button-quiet"
+                disabled={busy}
+                onClick={() => {
+                  setBusy(true);
+                  skipFollowUp(draft.id)
+                    .then(() => {
+                      setNotice("Follow-up skipped. It will not be offered again for that email.");
+                      setSummaries((current) =>
+                        current.map((item) => (item.id === draft.id ? { ...item, follow_up: false } : item)),
+                      );
+                    })
+                    .catch(fail)
+                    .finally(() => setBusy(false));
+                }}
+              >
+                Skip this follow-up
+              </button>
+            </div>
           ) : null}
           {draft.approval ? (
             <p className="draft-approved" role="status">

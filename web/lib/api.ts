@@ -1013,6 +1013,11 @@ export function setDraftSender(draftId: number, accountId: number | null): Promi
   });
 }
 
+/** Decline a prepared follow-up (Phase 11d). */
+export function skipFollowUp(draftId: number): Promise<void> {
+  return request<void>(`/api/drafts/${draftId}/follow-up/skip`, { method: "POST" });
+}
+
 export function withdrawDraftApproval(draftId: number): Promise<EmailDraft> {
   return request<EmailDraft>(`/api/drafts/${draftId}/approval`, { method: "DELETE" });
 }

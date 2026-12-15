@@ -228,7 +228,7 @@ def set_reply_tracking(
         else:
             connection.execute(
                 "UPDATE connected_email_accounts SET reply_tracking = 0, history_id = NULL, "
-                "updated_at = ? WHERE id = ? AND user_id = ?",
+                "tracking_since = NULL, updated_at = ? WHERE id = ? AND user_id = ?",
                 (stamp, account_id, user_id),
             )
         db.record_audit_event(

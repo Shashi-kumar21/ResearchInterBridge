@@ -22,6 +22,7 @@ task.md §3.8, ADR-026. Rules enforced here:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
@@ -282,6 +283,10 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
     rows = connection.execute(
         "SELECT d.id, d.target_id, d.updated_at, v.id AS version_id, v.version_no, v.subject, "
         "v.recipient, v.flags_json, v.content_sha256, v.follow_up_of_send_id, "
+        "(SELECT 1 FROM follow_ups AS f WHERE f.send_id = v.follow_up_of_send_id "
+        "AND f.status = 'prepared') AS follow_up_prepared, "
+        "(SELECT 1 FROM email_replies AS r JOIN email_sends AS rs ON rs.id = r.send_id "
+        "WHERE rs.draft_id = d.id AND r.class <> 'out_of_office' LIMIT 1) AS has_reply, "
         "a.draft_version_id AS approved_version, a.content_sha256 AS approved_hash "
         "FROM email_drafts AS d "
         "JOIN draft_versions AS v ON v.draft_id = d.id AND v.version_no = "
@@ -320,7 +325,9 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
                 flag_count=len(json.loads(row["flags_json"])),
                 approved=approved,
                 updated_at=str(row["updated_at"]),
-                follow_up=row["follow_up_of_send_id"] is not None,
+                follow_up=row["follow_up_of_send_id"] is not None
+                and bool(row["follow_up_prepared"])
+                and not row["has_reply"],
             )
         )
     return tuple(result)
@@ -457,6 +464,18 @@ def export_payload(connection: sqlite3.Connection, user_id: int) -> list[dict[st
 # --------------------------------------------------------------------------- #
 
 
+def salutation_for(member: faculty_service.FacultyMember) -> str:
+    """'Dear Professor X,' only when the verified title says so; else 'Dear X,'."""
+
+    if member.title and "professor" in member.title.casefold():
+        return f"Dear Professor {member.full_name},"
+    return f"Dear {member.full_name},"
+
+
+def signature_name(profile: profiles.StudentProfile) -> str:
+    return (profile.preferred_name or profile.full_name).strip()
+
+
 def compose(
     profile: profiles.StudentProfile,
     member: faculty_service.FacultyMember,
@@ -499,11 +518,7 @@ def compose(
             "reference before approving."
         )
 
-    salutation = (
-        f"Dear Professor {member.full_name},"
-        if member.title and "professor" in member.title.casefold()
-        else f"Dear {member.full_name},"
-    )
+    salutation = salutation_for(member)
     evidence.append({"claim": f"Name: {member.full_name}", "source": member.profile_url})
 
     intro = _introduction(profile, flags)
@@ -708,10 +723,11 @@ def _store(
     flags: list[str],
     sender_account_id: int | None = None,
     follow_up_of_send_id: int | None = None,
+    own_transaction: bool = True,
 ) -> Draft:
     stamp = db.utc_now()
     content = content_hash(subject, body, recipient, cv_version_id, sender_account_id)
-    with db.transaction(connection):
+    with db.transaction(connection) if own_transaction else contextlib.nullcontext():
         connection.execute(
             "INSERT INTO email_drafts (user_id, target_type, target_id, created_at, updated_at) "
             "VALUES (?, 'faculty', ?, ?, ?) ON CONFLICT (user_id, target_type, target_id) "
