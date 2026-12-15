@@ -938,6 +938,8 @@ export interface DraftVersion {
   readonly sender_email: string | null;
   /** Set when this version follows up an earlier email (Phase 11d). */
   readonly follow_up_of_send_id?: number | null;
+  /** Set when this version answers a professor's reply (Phase 11e). */
+  readonly reply_to_reply_id?: number | null;
   readonly evidence: readonly DraftEvidence[];
   readonly flags: readonly string[];
   readonly created_at: string;
@@ -976,6 +978,8 @@ export interface DraftSummary {
   readonly send_status?: SendStatus | null;
   /** A prepared follow-up is waiting for approval (Phase 11d). */
   readonly follow_up?: boolean;
+  /** A response to a reply is waiting for approval (Phase 11e). */
+  readonly response?: boolean;
   readonly updated_at: string;
 }
 
@@ -1309,6 +1313,11 @@ export function listReplies(): Promise<{ readonly replies: readonly ReplyItem[];
 
 export function changeReplyClass(replyId: number, replyClass: ReplyClass): Promise<ReplyItem> {
   return request<ReplyItem>(`/api/replies/${replyId}`, { method: "PUT", body: { reply_class: replyClass } });
+}
+
+/** Unread replies that may need the student (header badge). */
+export function countNewReplies(): Promise<{ readonly new_count: number }> {
+  return request<{ readonly new_count: number }>("/api/replies/count");
 }
 
 export function markReplyReviewed(replyId: number): Promise<ReplyItem> {

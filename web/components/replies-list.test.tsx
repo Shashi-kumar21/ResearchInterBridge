@@ -88,7 +88,7 @@ describe("RepliesList", () => {
     const meeting = screen.getByRole("listitem", { name: "Reply from Prof 2" });
     expect(within(meeting).getByText(/Because it said: “schedule a call”/)).toBeVisible();
     expect(within(meeting).getByText("Meeting request · new")).toBeVisible();
-    expect(screen.getByTestId("replies-new")).toHaveTextContent("1 new reply wants your attention.");
+    expect(screen.getByTestId("replies-new")).toHaveTextContent("2 new replies need your attention.");
     expect(within(screen.getByRole("listitem", { name: "Reply from Prof 3" })).getByText(/Delivery report, status 5.1.1./)).toBeVisible();
     expect(within(screen.getByRole("listitem", { name: "Reply from Prof 3" })).queryByLabelText("Type")).toBeNull();
     expect(within(screen.getByRole("listitem", { name: "Reply from Prof 4" })).getByText(/Read it in Gmail and choose the type/)).toBeVisible();
@@ -102,7 +102,7 @@ describe("RepliesList", () => {
     await user.click(await screen.findByRole("button", { name: "Write a response to Prof 2" }));
 
     expect(await screen.findByText(/nothing is sent automatically/)).toBeVisible();
-    expect(screen.getByRole("link", { name: /review and approve the response/ })).toHaveAttribute("href", "/drafts");
+    expect(screen.getByRole("link", { name: /review and approve it/ })).toHaveAttribute("href", "/drafts?draft=5");
     expect(calls.some((c) => c.url.endsWith("/send"))).toBe(false);
   });
 

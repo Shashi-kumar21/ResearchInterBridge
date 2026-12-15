@@ -101,6 +101,8 @@ class DraftSummary:
     updated_at: str
     #: The current version is a prepared follow-up (Phase 11d).
     follow_up: bool = False
+    #: The current version answers a reply and is not yet approved (Phase 11e).
+    response: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +289,7 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
     rows = connection.execute(
         "SELECT d.id, d.target_id, d.updated_at, v.id AS version_id, v.version_no, v.subject, "
         "v.recipient, v.flags_json, v.content_sha256, v.follow_up_of_send_id, "
+        "v.reply_to_reply_id, "
         "(SELECT 1 FROM follow_ups AS f WHERE f.send_id = v.follow_up_of_send_id "
         "AND f.status = 'prepared') AS follow_up_prepared, "
         "(SELECT 1 FROM email_replies AS r JOIN email_sends AS rs ON rs.id = r.send_id "
@@ -332,6 +335,7 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
                 follow_up=row["follow_up_of_send_id"] is not None
                 and bool(row["follow_up_prepared"])
                 and not row["has_reply"],
+                response=row["reply_to_reply_id"] is not None and not approved,
             )
         )
     return tuple(result)

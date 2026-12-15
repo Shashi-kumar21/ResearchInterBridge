@@ -655,6 +655,8 @@ class DraftVersionOut(BaseModel):
     sender_email: str | None
     #: Set when this version is the follow-up to an earlier send (Phase 11d).
     follow_up_of_send_id: int | None = None
+    #: Set when this version answers a classified reply (Phase 11e).
+    reply_to_reply_id: int | None = None
     evidence: list[DraftEvidenceOut]
     flags: list[str]
     created_at: str
@@ -692,6 +694,8 @@ class DraftSummaryOut(BaseModel):
     approved: bool
     #: The current version is a prepared follow-up awaiting approval (Phase 11d).
     follow_up: bool = False
+    #: The current version is a response to a reply, not yet approved (Phase 11e).
+    response: bool = False
     #: The latest send's status, or None if never sent (Phase 10).
     send_status: (
         Literal["queued", "sending", "sent", "failed", "cancelled", "unknown", "paused"] | None
@@ -950,6 +954,10 @@ class ReplyListOut(BaseModel):
 
 class ReplyClassRequest(_StrictModel):
     reply_class: ReplyClass
+
+
+class ReplyCountOut(BaseModel):
+    new_count: int
 
 
 class ResponseDraftOut(BaseModel):

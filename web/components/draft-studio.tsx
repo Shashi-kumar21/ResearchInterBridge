@@ -125,6 +125,18 @@ export function DraftStudio() {
         setSummaries(draftList.drafts);
         setTargets(shortlist.items.filter((entry) => entry.target_type === "faculty" && entry.target_name));
         setHasCv(cvList.versions.length > 0);
+        const linked = Number(new URLSearchParams(window.location.search).get("draft"));
+        if (Number.isInteger(linked) && linked > 0) {
+          getDraft(linked)
+            .then((found) => {
+              if (!cancelled) {
+                setDraft(found);
+                setSubject(found.current.subject);
+                setBody(found.current.body);
+              }
+            })
+            .catch(() => undefined); // a stale link just shows the list
+        }
         setState("ready");
       })
       .catch((failure: unknown) => {
@@ -340,6 +352,9 @@ export function DraftStudio() {
                         if (row.follow_up && !row.approved) {
                           return <span className="badge badge-planned">Follow-up ready</span>;
                         }
+                        if (row.response && !row.approved) {
+                          return <span className="badge badge-planned">Response ready</span>;
+                        }
                         const sent = sendBadge(row.send_status);
                         if (sent) {
                           return <span className={`badge ${sent.className}`}>{sent.label}</span>;
@@ -379,6 +394,13 @@ export function DraftStudio() {
             To: {draft.current.recipient ?? "no verified email yet"} · version {draft.current.version_no} ·{" "}
             {draft.current.cv_version_id ? "CV attached" : "no CV attached"}
           </p>
+          {draft.current.reply_to_reply_id ? (
+            <p className="hint" data-testid="response-hint">
+              This answers the professor&apos;s reply. Read their email in Gmail, complete anything in
+              square brackets, and check the attachment before approving. It goes in the same conversation;
+              nothing is sent without your approval.
+            </p>
+          ) : null}
           {draft.current.follow_up_of_send_id ? (
             <div data-testid="follow-up-hint">
               <p className="hint">

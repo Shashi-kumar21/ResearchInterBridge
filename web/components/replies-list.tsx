@@ -126,7 +126,9 @@ export function RepliesList() {
     );
   }
 
-  const fresh = items.filter((item) => !item.reviewed && item.answerable).length;
+  const fresh = items.filter(
+    (item) => !item.reviewed && (item.answerable || item.reply_class === "needs_review"),
+  ).length;
 
   return (
     <div className="research-browser replies-list">
@@ -142,7 +144,7 @@ export function RepliesList() {
       ) : null}
       {fresh > 0 ? (
         <p className="draft-approved" role="status" data-testid="replies-new">
-          {fresh === 1 ? "1 new reply wants" : `${fresh} new replies want`} your attention.
+          {fresh === 1 ? "1 new reply needs" : `${fresh} new replies need`} your attention.
         </p>
       ) : null}
       {items.length === 0 ? (
@@ -215,7 +217,7 @@ export function RepliesList() {
                   <div className="button-row">
                     {item.answerable ? (
                       prepared[item.id] ? (
-                        <a href="/drafts">Open your drafts to review and approve the response</a>
+                        <a href={`/drafts?draft=${prepared[item.id]}`}>Open the response to review and approve it</a>
                       ) : (
                         <button
                           type="button"
@@ -239,7 +241,7 @@ export function RepliesList() {
                         </button>
                       )
                     ) : null}
-                    {!item.reviewed && item.answerable ? (
+                    {!item.reviewed && (item.answerable || item.reply_class === "needs_review") ? (
                       <button
                         type="button"
                         className="button button-quiet"

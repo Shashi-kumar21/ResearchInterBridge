@@ -282,7 +282,7 @@ def prepare_due(
             "WHERE s.claimed_at IS NOT NULL "
             "AND (s.claimed_at > ? OR (s.claimed_at = ? AND s.id > ?)) "
             "AND s.claimed_at <= ? AND s.status = 'sent' AND s.follow_up_of_send_id IS NULL "
-            "AND v.follow_up_of_send_id IS NULL "
+            "AND v.follow_up_of_send_id IS NULL AND v.reply_to_reply_id IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM follow_ups AS f WHERE f.send_id = s.id) "
             # A stale account would only 'wait': leave it out. Untracked rows still
             # come through, to be recorded once.
