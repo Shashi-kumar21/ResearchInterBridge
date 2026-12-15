@@ -1134,6 +1134,19 @@ MIGRATIONS: tuple[Migration, ...] = (
             "(follow_up_of_send_id) WHERE follow_up_of_send_id IS NOT NULL",
         ),
     ),
+    Migration(
+        version=32,
+        name="reply_responses",
+        statements=(
+            # 11e. A response draft is a new version of the same draft that answers
+            # one classified reply; it is sent in that thread after fresh approval.
+            "ALTER TABLE draft_versions ADD COLUMN reply_to_reply_id INTEGER "
+            "REFERENCES email_replies (id) ON DELETE SET NULL",
+            # The professor's Message-ID (an identifier, not content), so a
+            # response can set In-Reply-To correctly.
+            "ALTER TABLE email_replies ADD COLUMN rfc_message_id TEXT",
+        ),
+    ),
 )
 
 

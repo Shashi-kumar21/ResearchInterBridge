@@ -75,6 +75,8 @@ class DraftVersion:
     created_at: str
     #: The send this version follows up (Phase 11d), or None for a first email.
     follow_up_of_send_id: int | None = None
+    #: The classified reply this version answers (Phase 11e).
+    reply_to_reply_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +188,7 @@ def set_sender(
         flags=list(current.flags),
         sender_account_id=account_id,
         follow_up_of_send_id=current.follow_up_of_send_id,
+        reply_to_reply_id=current.reply_to_reply_id,
     )
 
 
@@ -239,6 +242,7 @@ def edit(
         flags=list(current.flags),
         sender_account_id=current.sender_account_id,
         follow_up_of_send_id=current.follow_up_of_send_id,
+        reply_to_reply_id=current.reply_to_reply_id,
     )
 
 
@@ -724,6 +728,7 @@ def _store(
     sender_account_id: int | None = None,
     follow_up_of_send_id: int | None = None,
     own_transaction: bool = True,
+    reply_to_reply_id: int | None = None,
 ) -> Draft:
     stamp = db.utc_now()
     content = content_hash(subject, body, recipient, cv_version_id, sender_account_id)
@@ -750,8 +755,8 @@ def _store(
         connection.execute(
             "INSERT INTO draft_versions (draft_id, user_id, version_no, source, subject, body, "
             "recipient, cv_version_id, sender_account_id, evidence_json, flags_json, "
-            "body_norm_sha256, content_sha256, created_at, follow_up_of_send_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "body_norm_sha256, content_sha256, created_at, follow_up_of_send_id, "
+            "reply_to_reply_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 draft_id,
                 user_id,
@@ -768,6 +773,7 @@ def _store(
                 content,
                 stamp,
                 follow_up_of_send_id,
+                reply_to_reply_id,
             ),
         )
         connection.execute(
@@ -806,6 +812,9 @@ def _row_to_version(row: sqlite3.Row) -> DraftVersion:
         follow_up_of_send_id=None
         if row["follow_up_of_send_id"] is None
         else int(row["follow_up_of_send_id"]),
+        reply_to_reply_id=None
+        if row["reply_to_reply_id"] is None
+        else int(row["reply_to_reply_id"]),
     )
 
 
@@ -885,9 +894,21 @@ def lint_version(
                 connection, user_id=user_id, address=version.recipient
             )
             is not None,
-            follow_up_of=_followed_subject(connection, version.follow_up_of_send_id),
+            follow_up_of=_followed_subject(connection, version.follow_up_of_send_id)
+            or _replied_subject(connection, version.reply_to_reply_id),
         )
     )
+
+
+def _replied_subject(connection: sqlite3.Connection, reply_id: int | None) -> str | None:
+    """The subject of our email that a classified reply answered (for a response)."""
+
+    if reply_id is None:
+        return None
+    row = connection.execute(
+        "SELECT send_id FROM email_replies WHERE id = ?", (reply_id,)
+    ).fetchone()
+    return None if row is None or row[0] is None else _followed_subject(connection, int(row[0]))
 
 
 def _followed_subject(connection: sqlite3.Connection, send_id: int | None) -> str | None:

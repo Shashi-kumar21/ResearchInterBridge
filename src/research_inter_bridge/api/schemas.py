@@ -905,3 +905,52 @@ class ReviewItemOut(BaseModel):
 
 class ReviewOut(BaseModel):
     items: list[ReviewItemOut]
+
+
+# --------------------------------------------------------------------------- #
+# replies (Phase 11e, ADR-031)
+# --------------------------------------------------------------------------- #
+
+
+ReplyClass = Literal[
+    "positive",
+    "meeting",
+    "documents",
+    "neutral",
+    "rejection",
+    "out_of_office",
+    "bounce",
+    "stop",
+    "needs_review",
+]
+
+
+class ReplyOut(BaseModel):
+    """A classified reply: the type and why, never the message text."""
+
+    id: int
+    draft_id: int | None
+    professor: str
+    reply_class: ReplyClass
+    confidence: float
+    #: Canonical phrases from our rule table that explain the type.
+    why: list[str]
+    bounce_status: str | None
+    return_date: str | None
+    received_at: str
+    reviewed: bool
+    answerable: bool
+
+
+class ReplyListOut(BaseModel):
+    replies: list[ReplyOut]
+    #: Unreviewed positive, meeting and document replies (for the notice).
+    new_count: int
+
+
+class ReplyClassRequest(_StrictModel):
+    reply_class: ReplyClass
+
+
+class ResponseDraftOut(BaseModel):
+    draft_id: int

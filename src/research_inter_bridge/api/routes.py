@@ -27,6 +27,7 @@ from .. import (
     profiles,
     ratelimit,
     recommendations,
+    replies,
     send_timing,
     sendpolicy,
     sends,
@@ -128,7 +129,11 @@ from .schemas import (
     PublicationDetailOut,
     PublicationOut,
     RegisterRequest,
+    ReplyClassRequest,
+    ReplyListOut,
+    ReplyOut,
     ReplyTrackingOut,
+    ResponseDraftOut,
     ResumeAllOut,
     ReviewItemOut,
     ReviewOut,
@@ -249,6 +254,10 @@ SEND_STATUS_CODES: dict[str, int] = {
     "batch_empty": status.HTTP_400_BAD_REQUEST,
     "batch_too_large": status.HTTP_400_BAD_REQUEST,
     "batch_duplicate_item": status.HTTP_400_BAD_REQUEST,
+    "reply_missing": status.HTTP_404_NOT_FOUND,
+    "invalid_reply_class": status.HTTP_400_BAD_REQUEST,
+    "reply_is_bounce": status.HTTP_409_CONFLICT,
+    "reply_not_answerable": status.HTTP_409_CONFLICT,
     "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
     "invalid_timezone": status.HTTP_400_BAD_REQUEST,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
@@ -2393,3 +2402,83 @@ def skip_follow_up(
 
     _check_draft_budget(connection, account.user_id)
     followups.skip(connection, user_id=account.user_id, draft_id=draft_id)
+
+
+# --------------------------------------------------------------------------- #
+# replies (Phase 11e, ADR-031)
+# --------------------------------------------------------------------------- #
+
+
+def _reply_out(item: replies.ReplyItem) -> ReplyOut:
+    reply = item.reply
+    return ReplyOut(
+        id=reply.id,
+        draft_id=item.draft_id,
+        professor=item.professor,
+        reply_class=reply.cls,  # type: ignore[arg-type]
+        confidence=reply.confidence,
+        why=list(reply.evidence),
+        bounce_status=reply.bounce_status,
+        return_date=item.return_date,
+        received_at=reply.received_at,
+        reviewed=reply.reviewed,
+        answerable=reply.cls in replies.ANSWERABLE,
+    )
+
+
+@router.get("/replies", response_model=ReplyListOut, tags=["replies"])
+def list_replies(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> ReplyListOut:
+    """Classified replies with the type and why; never the email text."""
+
+    response.headers["Cache-Control"] = "no-store"
+    items = replies.listing(connection, user_id=account.user_id)
+    return ReplyListOut(
+        replies=[_reply_out(item) for item in items],
+        new_count=sum(
+            1 for item in items if not item.reply.reviewed and item.reply.cls in replies.ANSWERABLE
+        ),
+    )
+
+
+def _one(connection: sqlite3.Connection, user_id: int, reply_id: int) -> ReplyOut:
+    for item in replies.listing(connection, user_id=user_id):
+        if item.reply.id == reply_id:
+            return _reply_out(item)
+    raise replies.SendError("that reply was not found.", code="reply_missing")
+
+
+@router.put("/replies/{reply_id}", response_model=ReplyOut, tags=["replies"])
+def reclassify_reply(
+    reply_id: Annotated[int, Path(ge=1)],
+    payload: ReplyClassRequest,
+    account: CurrentAccount,
+    connection: Connection,
+) -> ReplyOut:
+    """Change the type. Blocks the classifier added for this reply are removed."""
+
+    _check_draft_budget(connection, account.user_id)
+    replies.change_class(
+        connection, user_id=account.user_id, reply_id=reply_id, new_class=payload.reply_class
+    )
+    return _one(connection, account.user_id, reply_id)
+
+
+@router.post("/replies/{reply_id}/reviewed", response_model=ReplyOut, tags=["replies"])
+def mark_reply_reviewed(
+    reply_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> ReplyOut:
+    replies.mark_reviewed(connection, user_id=account.user_id, reply_id=reply_id)
+    return _one(connection, account.user_id, reply_id)
+
+
+@router.post("/replies/{reply_id}/response", response_model=ResponseDraftOut, tags=["replies"])
+def prepare_reply_response(
+    reply_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> ResponseDraftOut:
+    """Prepare a response draft; it needs fresh approval and is never sent automatically."""
+
+    _check_draft_budget(connection, account.user_id)
+    draft = replies.response_draft(connection, user_id=account.user_id, reply_id=reply_id)
+    return ResponseDraftOut(draft_id=draft.id)

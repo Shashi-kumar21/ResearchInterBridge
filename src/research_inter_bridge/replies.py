@@ -202,3 +202,166 @@ def for_user(connection: sqlite3.Connection, *, user_id: int) -> tuple[Reply, ..
             (user_id,),
         )
     )
+
+
+#: Classes the student may answer with a prepared response draft.
+ANSWERABLE = ("positive", "meeting", "documents")
+
+
+@dataclass(frozen=True, slots=True)
+class ReplyItem:
+    """A reply as the Replies screen shows it: no message content, ever."""
+
+    reply: Reply
+    draft_id: int | None
+    professor: str
+    return_date: str | None
+
+
+def listing(connection: sqlite3.Connection, *, user_id: int) -> tuple[ReplyItem, ...]:
+    """Every reply with its draft and professor name, in two batched queries."""
+
+    rows = connection.execute(
+        "SELECT r.*, s.draft_id, d.target_id FROM email_replies AS r "
+        "LEFT JOIN email_sends AS s ON s.id = r.send_id "
+        "LEFT JOIN email_drafts AS d ON d.id = s.draft_id "
+        "WHERE r.user_id = ? ORDER BY r.received_at DESC, r.id DESC",
+        (user_id,),
+    ).fetchall()
+    ids = sorted({int(r["target_id"]) for r in rows if r["target_id"] is not None})
+    names: dict[int, str] = {}
+    if ids:
+        marks = ", ".join("?" for _ in ids)
+        for row in connection.execute(
+            f"SELECT id, full_name FROM faculty_members WHERE id IN ({marks})",  # noqa: S608
+            ids,
+        ):
+            names[int(row[0])] = str(row[1])
+    return tuple(
+        ReplyItem(
+            reply=_row(row),
+            draft_id=None if row["draft_id"] is None else int(row["draft_id"]),
+            professor=names.get(int(row["target_id"]), "a professor no longer in the cache")
+            if row["target_id"] is not None
+            else "unknown",
+            return_date=row["return_date"],
+        )
+        for row in rows
+    )
+
+
+def thread_for(
+    connection: sqlite3.Connection, reply_id: int
+) -> tuple[str | None, tuple[str, ...], str | None]:
+    """(In-Reply-To, References, Gmail thread id) for a response to a reply.
+
+    In-Reply-To is the professor's Message-ID when known; References also carries
+    our original Message-ID, so the response threads in every mail client.
+    """
+
+    row = connection.execute(
+        "SELECT r.rfc_message_id, r.gmail_thread_id, s.rfc_message_id AS ours, s.message_id "
+        "FROM email_replies AS r LEFT JOIN email_sends AS s ON s.id = r.send_id WHERE r.id = ?",
+        (reply_id,),
+    ).fetchone()
+    if row is None:
+        return None, (), None
+    ours = row["ours"] or row["message_id"]
+    theirs = row["rfc_message_id"]
+    in_reply_to = theirs or ours
+    references = tuple(x for x in (ours, theirs) if x)
+    return (
+        (str(in_reply_to) if in_reply_to else None),
+        tuple(str(x) for x in references),
+        (str(row["gmail_thread_id"]) if row["gmail_thread_id"] else None),
+    )
+
+
+def _response_body(cls: str, professor: str, student: str) -> tuple[str, list[str]]:
+    """A short, honest template; nothing about the professor's reply is invented."""
+
+    opening = f"Dear Professor {professor},\n\nThank you very much for your reply."
+    if cls == "meeting":
+        middle = (
+            "I would be glad to meet. The time you suggested works for me; if it does not "
+            "suit any longer, I am happy to adapt to your schedule."
+        )
+        flags = ["Check the date and time against the professor's email before approving."]
+    elif cls == "documents":
+        middle = "As requested, I have attached my CV. I will send any other documents you need."
+        flags = [
+            "Check which documents the professor asked for. Only your CV can be attached here; "
+            "send transcripts or letters from Gmail if they were requested."
+        ]
+    else:
+        middle = (
+            "I would be glad to discuss a possible internship in your group. Please let me "
+            "know what would be the best next step."
+        )
+        flags = []
+    return f"{opening} {middle}\n\nBest regards,\n{student}", flags
+
+
+def response_draft(connection: sqlite3.Connection, *, user_id: int, reply_id: int):  # type: ignore[no-untyped-def]
+    """Prepare a response to a positive, meeting or document-request reply.
+
+    It is a new version of the same draft, needs fresh approval, and is never sent
+    automatically (task.md §3.12).
+    """
+
+    from . import cv, drafts, profiles  # noqa: PLC0415 - avoid an import cycle
+    from . import faculty as faculty_service  # noqa: PLC0415
+
+    reply = get(connection, user_id=user_id, reply_id=reply_id)
+    if reply.cls not in ANSWERABLE:
+        raise SendError(
+            "a response can be prepared for positive, meeting and document replies.",
+            code="reply_not_answerable",
+        )
+    row = connection.execute(
+        "SELECT s.draft_id, s.sender_account_id, d.target_id, v.subject, v.recipient "
+        "FROM email_sends AS s JOIN email_drafts AS d ON d.id = s.draft_id "
+        "JOIN draft_versions AS v ON v.draft_id = s.draft_id AND v.version_no = s.version_no "
+        "WHERE s.id = ? AND s.user_id = ?",
+        (reply.send_id, user_id),
+    ).fetchone()
+    if row is None:
+        raise SendError("the original email is no longer available.", code="reply_missing")
+    member = faculty_service.get_faculty(connection, int(row["target_id"]))
+    student = profiles.load_profile(connection, user_id).full_name.strip()
+    body, flags = _response_body(reply.cls, member.full_name, student)
+    attachment = None
+    if reply.cls == "documents":
+        approved = [v for v in cv.list_versions(connection, user_id=user_id) if v.approved_at]
+        attachment = max(approved, key=lambda v: v.approved_at or "").id if approved else None
+        if attachment is None:
+            flags.append("No approved CV yet: approve one on the CV page to attach it.")
+    draft = drafts._store(
+        connection,
+        user_id=user_id,
+        faculty_id=int(row["target_id"]),
+        source="generated",
+        subject=f"Re: {row['subject']}",
+        body=body,
+        recipient=str(row["recipient"]) if row["recipient"] else None,
+        cv_version_id=attachment,
+        evidence=[],
+        flags=flags,
+        sender_account_id=None
+        if row["sender_account_id"] is None
+        else int(row["sender_account_id"]),
+        reply_to_reply_id=reply_id,
+    )
+    with db.transaction(connection):
+        connection.execute("UPDATE email_replies SET reviewed = 1 WHERE id = ?", (reply_id,))
+    return draft
+
+
+def mark_reviewed(connection: sqlite3.Connection, *, user_id: int, reply_id: int) -> Reply:
+    get(connection, user_id=user_id, reply_id=reply_id)
+    with db.transaction(connection):
+        connection.execute(
+            "UPDATE email_replies SET reviewed = 1 WHERE id = ? AND user_id = ?",
+            (reply_id, user_id),
+        )
+    return get(connection, user_id=user_id, reply_id=reply_id)

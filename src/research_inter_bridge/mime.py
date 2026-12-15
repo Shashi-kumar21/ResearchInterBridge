@@ -88,6 +88,7 @@ def build(
     date: datetime,
     attachment: Attachment | None = None,
     in_reply_to: str | None = None,
+    references: tuple[str, ...] = (),
 ) -> bytes:
     """The RFC 5322 message as bytes (CRLF line endings), ready for Gmail."""
 
@@ -113,7 +114,11 @@ def build(
         if not _MESSAGE_ID_RE.match(_check_header(in_reply_to, "In-Reply-To", max_length=200)):
             raise SendError("the In-Reply-To id is malformed.", code="mime_invalid")
         message["In-Reply-To"] = in_reply_to
-        message["References"] = in_reply_to
+        chain = tuple(dict.fromkeys((*references, in_reply_to)))
+        for item in chain:
+            if not _MESSAGE_ID_RE.match(_check_header(item, "References", max_length=200)):
+                raise SendError("a References id is malformed.", code="mime_invalid")
+        message["References"] = " ".join(chain)
     # Normalise line endings; the SMTP policy writes CRLF.
     message.set_content(body.replace("\r\n", "\n").replace("\r", "\n"), charset="utf-8")
     if attachment is not None:

@@ -1272,3 +1272,50 @@ export function batchSend(draftIds: readonly number[]): Promise<{ readonly items
     body: { draft_ids: draftIds, when: "recommended" },
   });
 }
+
+// --------------------------------------------------------------------------- //
+// replies (Phase 11e, ADR-031)
+// --------------------------------------------------------------------------- //
+
+export type ReplyClass =
+  | "positive"
+  | "meeting"
+  | "documents"
+  | "neutral"
+  | "rejection"
+  | "out_of_office"
+  | "bounce"
+  | "stop"
+  | "needs_review";
+
+/** A classified reply: the type and why, never the email text. */
+export interface ReplyItem {
+  readonly id: number;
+  readonly draft_id: number | null;
+  readonly professor: string;
+  readonly reply_class: ReplyClass;
+  readonly confidence: number;
+  readonly why: readonly string[];
+  readonly bounce_status: string | null;
+  readonly return_date: string | null;
+  readonly received_at: string;
+  readonly reviewed: boolean;
+  readonly answerable: boolean;
+}
+
+export function listReplies(): Promise<{ readonly replies: readonly ReplyItem[]; readonly new_count: number }> {
+  return request<{ readonly replies: readonly ReplyItem[]; readonly new_count: number }>("/api/replies");
+}
+
+export function changeReplyClass(replyId: number, replyClass: ReplyClass): Promise<ReplyItem> {
+  return request<ReplyItem>(`/api/replies/${replyId}`, { method: "PUT", body: { reply_class: replyClass } });
+}
+
+export function markReplyReviewed(replyId: number): Promise<ReplyItem> {
+  return request<ReplyItem>(`/api/replies/${replyId}/reviewed`, { method: "POST" });
+}
+
+/** Prepare a response draft; it needs fresh approval and is never sent automatically. */
+export function prepareReplyResponse(replyId: number): Promise<{ readonly draft_id: number }> {
+  return request<{ readonly draft_id: number }>(`/api/replies/${replyId}/response`, { method: "POST" });
+}
