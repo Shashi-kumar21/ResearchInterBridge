@@ -56,6 +56,8 @@ METADATA_HEADERS = ("References", "In-Reply-To", "Content-Type", "Auto-Submitted
 #: Sent messages whose real Message-ID is read back per check (metadata only).
 MAX_ID_LOOKUPS = 25
 DAEMON_QUERY = "from:(mailer-daemon OR postmaster) newer_than:2d"
+#: Incomplete checks in a row before moving on (coverage then restarts).
+MAX_FAIL_STREAK = 8
 _MESSAGE_ID = re.compile(r"<[^<>\s]+@[^<>\s]+>")
 
 #: ``get(url, headers, timeout) -> (status, json_body)``; injectable for tests.
@@ -408,6 +410,7 @@ def check_account(
                 )
 
     added: list[tuple[str, str]] = []
+    incomplete = False
     last_entry: object | None = None
     cursor = str(row["history_id"])
     latest: object | None = None
@@ -456,7 +459,10 @@ def check_account(
             result.skipped += 1
             continue
         status, raw = gmail(f"messages/{message_id}", {"format": "full"})
+        if status == 404:
+            continue  # deleted since: nothing to read
         if status != 200:
+            incomplete = True  # transient: read it again next time (QA R1 on #78)
             continue
         result.fetched_full += 1
         message = parse_message(raw)
@@ -489,6 +495,8 @@ def check_account(
 
     # Delivery reports that Gmail did not thread with our message: metadata only.
     status, listing = gmail("messages", {"q": DAEMON_QUERY})
+    if status != 200:
+        incomplete = True  # a bounce may have been missed
     if status == 200:
         for item in listing.get("messages") or []:  # type: ignore[union-attr]
             report_id = str((item or {}).get("id", ""))
@@ -499,6 +507,7 @@ def check_account(
                 {"format": "metadata", "metadataHeaders": list(METADATA_HEADERS)},
             )
             if status != 200:
+                incomplete = incomplete or status != 404
                 continue
             send = _sends_by_message_id(
                 connection, user_id, _referenced_ids(_headers(meta.get("payload") or {}))
@@ -508,6 +517,7 @@ def check_account(
                 continue
             status, raw = gmail(f"messages/{report_id}", {"format": "full"})
             if status != 200:
+                incomplete = incomplete or status != 404
                 continue
             result.fetched_full += 1
             with db.transaction(connection):
@@ -529,6 +539,36 @@ def check_account(
                         own_transaction=False,
                     )
             result.processed += 1
+    if incomplete:
+        # Keep the cursor so the same history is read again (already stored
+        # messages are skipped). After MAX_FAIL_STREAK incomplete checks in a row,
+        # move on but restart coverage, so no follow-up relies on the gap.
+        streak = (
+            int(
+                connection.execute(
+                    "SELECT reply_fail_streak FROM connected_email_accounts WHERE id = ?",
+                    (account_id,),
+                ).fetchone()[0]
+            )
+            + 1
+        )
+        give_up = streak >= MAX_FAIL_STREAK
+        stamp(latest if give_up else None, ok=False, fresh=give_up)
+        with db.transaction(connection):
+            connection.execute(
+                "UPDATE connected_email_accounts SET reply_fail_streak = ? WHERE id = ?",
+                (0 if give_up else streak, account_id),
+            )
+        if give_up:
+            logger.warning(
+                "reply check gave up on a message account=%s; coverage restarted", account_id
+            )
+        result.status = "incomplete"
+        return result
+    with db.transaction(connection):
+        connection.execute(
+            "UPDATE connected_email_accounts SET reply_fail_streak = 0 WHERE id = ?", (account_id,)
+        )
     # A cut-off history read did not see everything, so it is not a full check.
     stamp(latest, ok=not page_token)
     return result

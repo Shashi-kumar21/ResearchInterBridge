@@ -1122,6 +1122,11 @@ MIGRATIONS: tuple[Migration, ...] = (
             # read); reply_ok_at is the last check that read history fully.
             "ALTER TABLE connected_email_accounts ADD COLUMN tracking_since TEXT",
             "ALTER TABLE connected_email_accounts ADD COLUMN reply_ok_at TEXT",
+            # QA R1 on #78: incomplete checks in a row (a fetch failed).
+            "ALTER TABLE connected_email_accounts ADD COLUMN reply_fail_streak INTEGER "
+            "NOT NULL DEFAULT 0",
+            # QA m1 on #78: replies and sends looked up per draft.
+            "CREATE INDEX IF NOT EXISTS idx_email_sends_draft ON email_sends (draft_id)",
             # QA B3 on #78: the send a queued follow-up belongs to, so "exactly
             # one" is enforced when queuing and claiming, not only when preparing.
             "ALTER TABLE email_sends ADD COLUMN follow_up_of_send_id INTEGER",

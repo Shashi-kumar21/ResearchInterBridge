@@ -189,6 +189,7 @@ export function DraftStudio() {
       const previous = current.find((item) => item.id === next.id);
       const row: DraftSummary = {
         send_status: previous?.send_status ?? null,
+        follow_up: previous?.follow_up ?? false,
         id: next.id,
         target_id: next.target_id,
         target_name: next.target_name,
@@ -385,6 +386,7 @@ export function DraftStudio() {
                 tracking found no reply. It goes in the same conversation once you approve and send it. Edit
                 it, or skip it; nothing is sent without your approval.
               </p>
+              {summaries.find((row) => row.id === draft.id)?.follow_up && !draft.approval ? (
               <button
                 type="button"
                 className="button button-quiet"
@@ -404,6 +406,7 @@ export function DraftStudio() {
               >
                 Skip this follow-up
               </button>
+              ) : null}
             </div>
           ) : null}
           {draft.approval ? (

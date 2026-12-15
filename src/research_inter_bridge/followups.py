@@ -51,6 +51,9 @@ MAX_AGE = timedelta(days=30)
 MAX_RETURN_AHEAD = timedelta(days=180)
 #: Grace after a stated return date.
 AFTER_RETURN = timedelta(days=14)
+#: Candidate page size, and pages per run (QA R3 on #78).
+PAGE = 200
+MAX_PAGES = 10
 #: Live send statuses that count as "the follow-up exists".
 LIVE = ("queued", "sending", "sent", "paused", "unknown")
 
@@ -264,23 +267,39 @@ def prepare_due(
     # Indexed by claimed_at (QA n6): at least 3 days old, at most MAX_AGE plus the
     # longest return-date extension, so old history is never scanned.
     oldest = moment - MAX_RETURN_AHEAD - AFTER_RETURN
-    candidates = connection.execute(
-        "SELECT s.*, v.subject, v.recipient, d.target_id FROM email_sends AS s "
-        "JOIN draft_versions AS v ON v.draft_id = s.draft_id AND v.version_no = s.version_no "
-        "JOIN email_drafts AS d ON d.id = s.draft_id "
-        "WHERE s.claimed_at IS NOT NULL AND s.claimed_at >= ? AND s.claimed_at <= ? "
-        "AND s.status = 'sent' AND s.follow_up_of_send_id IS NULL "
-        "AND v.follow_up_of_send_id IS NULL "
-        "AND NOT EXISTS (SELECT 1 FROM follow_ups AS f WHERE f.send_id = s.id) "
-        "ORDER BY s.claimed_at LIMIT 200",
-        (oldest.isoformat(), (moment - timedelta(days=WORKING_DAYS)).isoformat()),
-    ).fetchall()
+    newest = (moment - timedelta(days=WORKING_DAYS)).isoformat()
+    fresh_since = (moment - FRESH_CHECK).isoformat()
     outcomes: list[Outcome] = []
-    for row in candidates:
-        try:
-            outcomes.append(_prepare_one(connection, row, moment, closures))
-        except Exception:  # noqa: BLE001 - one bad row must not stop the others (QA B4)
-            logger.exception("follow-up for send %s failed", row["id"])
+    cursor = (oldest.isoformat(), 0)
+    # Page through the window by (claimed_at, id) so rows that keep waiting or
+    # failing never hold the slots of due ones (QA R3 on #78).
+    for _ in range(MAX_PAGES):
+        candidates = connection.execute(
+            "SELECT s.*, v.subject, v.recipient, d.target_id FROM email_sends AS s "
+            "JOIN draft_versions AS v ON v.draft_id = s.draft_id AND v.version_no = s.version_no "
+            "JOIN email_drafts AS d ON d.id = s.draft_id "
+            "LEFT JOIN connected_email_accounts AS a ON a.id = s.sender_account_id "
+            "WHERE s.claimed_at IS NOT NULL "
+            "AND (s.claimed_at > ? OR (s.claimed_at = ? AND s.id > ?)) "
+            "AND s.claimed_at <= ? AND s.status = 'sent' AND s.follow_up_of_send_id IS NULL "
+            "AND v.follow_up_of_send_id IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM follow_ups AS f WHERE f.send_id = s.id) "
+            # A stale account would only 'wait': leave it out. Untracked rows still
+            # come through, to be recorded once.
+            "AND (a.id IS NULL OR a.reply_tracking = 0 OR a.tracking_since IS NULL "
+            "OR a.tracking_since > s.claimed_at "
+            "OR (a.needs_reauth = 0 AND a.reply_ok_at >= ?)) "
+            "ORDER BY s.claimed_at, s.id LIMIT ?",
+            (cursor[0], cursor[0], cursor[1], newest, fresh_since, PAGE),
+        ).fetchall()
+        for row in candidates:
+            try:
+                outcomes.append(_prepare_one(connection, row, moment, closures))
+            except Exception:  # noqa: BLE001 - one bad row must not stop the others (QA B4)
+                logger.exception("follow-up for send %s failed", row["id"])
+        if len(candidates) < PAGE:
+            break
+        cursor = (str(candidates[-1]["claimed_at"]), int(candidates[-1]["id"]))
     return outcomes
 
 
@@ -423,6 +442,11 @@ def require_still_wanted(
     reason = blocking_reason(connection, user_id=user_id, send_id=send_id)
     if reason is not None:
         raise SendError(f"follow-up no longer needed ({reason}).", code="follow_up_suppressed")
+    skipped = connection.execute(
+        "SELECT 1 FROM follow_ups WHERE send_id = ? AND status <> 'prepared'", (send_id,)
+    ).fetchone()
+    if skipped is not None:
+        raise SendError("this follow-up was skipped.", code="follow_up_suppressed")
     if coverage_reason(connection, send_id=send_id, now=now or datetime.now(UTC)) is not None:
         raise SendError(
             "replies could not be checked recently, so the follow-up was not sent.",
@@ -438,27 +462,56 @@ def require_no_other(
 
     marks = ", ".join("?" for _ in LIVE)
     other = connection.execute(
-        f"SELECT 1 FROM email_sends WHERE follow_up_of_send_id = ? AND status IN ({marks}) "  # noqa: S608
-        "AND id IS NOT ?",
+        f"SELECT status FROM email_sends WHERE follow_up_of_send_id = ? "  # noqa: S608
+        f"AND status IN ({marks}) AND id IS NOT ? LIMIT 1",
         (send_id, *LIVE, exclude_send_id),
     ).fetchone()
     if other is not None:
-        raise SendError(
-            "a follow-up to this email has already been sent.", code="follow_up_already_sent"
+        message = (
+            "a follow-up to this email may already have been sent; check your Gmail Sent folder."
+            if other[0] == "unknown"
+            else "a follow-up to this email has already been sent."
         )
+        raise SendError(message, code="follow_up_already_sent")
 
 
 def skip(connection: sqlite3.Connection, *, user_id: int, draft_id: int) -> None:
     """The student declines the prepared follow-up (QA n4); the badge goes away."""
 
     with db.transaction(connection):
-        cursor = connection.execute(
-            "UPDATE follow_ups SET status = 'skipped', reason = 'student_skipped' "
-            "WHERE user_id = ? AND draft_id = ? AND status = 'prepared'",
-            (user_id, draft_id),
-        )
-        if cursor.rowcount == 0:
+        prepared = [
+            int(r[0])
+            for r in connection.execute(
+                "SELECT send_id FROM follow_ups WHERE user_id = ? AND draft_id = ? "
+                "AND status = 'prepared'",
+                (user_id, draft_id),
+            )
+        ]
+        if not prepared:
             raise SendError("there is no prepared follow-up to skip.", code="follow_up_missing")
+        marks = ", ".join("?" for _ in prepared)
+        gone = connection.execute(
+            f"SELECT 1 FROM email_sends WHERE follow_up_of_send_id IN ({marks}) "  # noqa: S608
+            "AND status IN ('sending', 'sent', 'unknown') LIMIT 1",
+            prepared,
+        ).fetchone()
+        if gone is not None:
+            raise SendError(
+                "too late to skip: the follow-up is already being sent or was sent.",
+                code="too_late",
+            )
+        # A queued or paused follow-up is cancelled with the skip (QA R2 on #78).
+        connection.execute(
+            f"UPDATE email_sends SET status = 'cancelled', error_code = 'follow_up_skipped', "  # noqa: S608
+            f"updated_at = ? WHERE follow_up_of_send_id IN ({marks}) "
+            "AND status IN ('queued', 'paused')",
+            (db.utc_now(), *prepared),
+        )
+        connection.execute(
+            f"UPDATE follow_ups SET status = 'skipped', reason = 'student_skipped' "  # noqa: S608
+            f"WHERE send_id IN ({marks})",
+            prepared,
+        )
         db.record_audit_event(
             connection,
             actor=f"user:{user_id}",

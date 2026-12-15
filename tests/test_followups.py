@@ -324,7 +324,7 @@ def test_b1_a_stale_check_waits_without_recording(
 
     outcomes = prepare(connection, tmp_path, DUE, fresh=False)
 
-    assert [(o.status, o.reason) for o in outcomes] == [("waiting", "check_stale")]
+    assert outcomes == []  # a stale account is left out of the query (QA R3)
     assert connection.execute("SELECT COUNT(*) FROM follow_ups").fetchone()[0] == 0
     assert [o.status for o in prepare(connection, tmp_path, DUE + timedelta(hours=1))] == [
         "prepared"
@@ -471,3 +471,148 @@ def test_n6_the_candidate_query_uses_the_claimed_index(connection: sqlite3.Conne
         )
     )
     assert "claimed" in plan
+
+
+def test_r1_a_failed_fetch_keeps_the_cursor_and_is_not_a_full_check(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    from tests.test_reply_check import FakeGmail, added, check, tracked
+    from tests.test_reply_check import reply as reply_message
+
+    user, account, message_id = tracked(connection, tmp_path)
+    connection.execute("UPDATE connected_email_accounts SET reply_ok_at = NULL")
+    gmail = FakeGmail()
+    gmail.history = [added(("m1", "T1", ["INBOX"]))]
+    real = gmail.__call__
+    fails = {"n": 1}
+
+    def flaky(url, headers, timeout):  # type: ignore[no-untyped-def]
+        if "messages/m1" in url and "format=full" in url and fails["n"]:
+            fails["n"] -= 1
+            return 503, {}
+        return real(url, headers, timeout)
+
+    gmail.messages["m1"] = reply_message("m1", "T1", message_id)
+    first = check(connection, tmp_path, user, account, flaky)  # type: ignore[arg-type]
+    row = connection.execute(
+        "SELECT history_id, reply_ok_at FROM connected_email_accounts"
+    ).fetchone()
+    assert first.status == "incomplete" and tuple(row) == ("1000", None)
+
+    second = check(connection, tmp_path, user, account, flaky, now=MONDAY + timedelta(minutes=20))  # type: ignore[arg-type]
+    assert second.processed == 1
+    assert (
+        connection.execute("SELECT history_id FROM connected_email_accounts").fetchone()[0]
+        == "1010"
+    )
+
+
+def test_r1_repeated_failures_move_on_but_restart_coverage(
+    connection: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_reply_check import FakeGmail, added, check, tracked
+
+    monkeypatch.setattr(reply_check, "MAX_FAIL_STREAK", 2)
+    user, account, _ = tracked(connection, tmp_path)
+    gmail = FakeGmail()
+    gmail.history = [added(("m1", "T1", ["INBOX"]))]
+    real = gmail.__call__
+
+    def broken(url, headers, timeout):  # type: ignore[no-untyped-def]
+        return (503, {}) if "messages/m1" in url else real(url, headers, timeout)
+
+    check(connection, tmp_path, user, account, broken)  # type: ignore[arg-type]
+    check(connection, tmp_path, user, account, broken, now=MONDAY + timedelta(minutes=20))  # type: ignore[arg-type]
+
+    row = connection.execute(
+        "SELECT history_id, tracking_since, reply_fail_streak FROM connected_email_accounts"
+    ).fetchone()
+    assert row[0] == "1010" and row[2] == 0
+    assert (
+        row[1] == (MONDAY + timedelta(minutes=20)).isoformat()
+    )  # earlier emails are no longer covered
+
+
+def test_r2_skip_cancels_a_queued_follow_up_and_claim_refuses_it(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    from research_inter_bridge.errors import SendError
+
+    base = datetime.now(UTC)
+    user, draft_id, _ = sent(connection, tmp_path, base)
+    at = base + timedelta(days=10)
+    prepare(connection, tmp_path, at)
+    queued_send = approve_and_queue(connection, user, draft_id, at)
+
+    followups.skip(connection, user_id=user, draft_id=draft_id)
+
+    row = connection.execute(
+        "SELECT status, error_code FROM email_sends WHERE id = ?", (queued_send.id,)
+    ).fetchone()
+    assert tuple(row) == ("cancelled", "follow_up_skipped")
+    with pytest.raises(SendError) as excinfo:
+        followups.skip(connection, user_id=user, draft_id=draft_id)
+    assert excinfo.value.code == "follow_up_missing"
+
+
+def test_r2_skip_is_too_late_once_sent(connection: sqlite3.Connection, tmp_path: Path) -> None:
+    from research_inter_bridge.errors import SendError
+
+    base = datetime.now(UTC)
+    user, draft_id, _ = sent(connection, tmp_path, base)
+    at = base + timedelta(days=10)
+    prepare(connection, tmp_path, at)
+    approve_and_queue(connection, user, draft_id, at)
+    run(
+        connection,
+        tmp_path,
+        at + LATER + timedelta(minutes=5),
+        FakeGoogle(send=(200, {"id": "g2", "threadId": "T1"})),
+    )
+
+    with pytest.raises(SendError) as excinfo:
+        followups.skip(connection, user_id=user, draft_id=draft_id)
+    assert excinfo.value.code == "too_late"
+    assert connection.execute("SELECT status FROM follow_ups").fetchone()[0] == "prepared"
+
+
+def test_r3_a_stale_account_never_blocks_a_healthy_students_follow_up(
+    connection: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(followups, "PAGE", 2)
+    user, _, send_id = sent(connection, tmp_path)
+    account = connection.execute(
+        "SELECT sender_account_id FROM email_sends WHERE id = ?", (send_id,)
+    ).fetchone()[0]
+    # Three older emails from another (stale) account of the same student.
+    connection.execute(
+        "INSERT INTO connected_email_accounts (user_id, provider, google_sub, email, "
+        "refresh_token_enc, scopes, "
+        "connected_at, updated_at, reply_tracking, tracking_since, needs_reauth) "
+        "VALUES (?, 'gmail', 'stale', 's@gmail.com', 'x', 's', 't', 't', 1, '2026-01-01', 1)",
+        (user,),
+    )
+    stale = int(connection.execute("SELECT MAX(id) FROM connected_email_accounts").fetchone()[0])
+    for n in range(3):
+        connection.execute(
+            "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, message_id, "
+            "status, "
+            "send_after, created_at, updated_at, claimed_at, sender_account_id) "
+            "SELECT user_id, draft_id, version_no, ?, ?, 'sent', 't', 't', 't', ?, ? "
+            "FROM email_sends WHERE id = ?",
+            (
+                f"h{n}",
+                f"<s{n}@x>",
+                (MONDAY - timedelta(days=5, minutes=n)).isoformat(),
+                stale,
+                send_id,
+            ),
+        )
+    connection.execute(
+        "UPDATE connected_email_accounts SET reply_ok_at = ? WHERE id = ?",
+        (DUE.isoformat(), account),
+    )
+
+    outcomes = followups.prepare_due(connection, settings(tmp_path), now=DUE)
+
+    assert [(o.send_id, o.status) for o in outcomes] == [(send_id, "prepared")]
