@@ -241,6 +241,7 @@ SEND_STATUS_CODES: dict[str, int] = {
     "follow_up_suppressed": status.HTTP_409_CONFLICT,
     "follow_up_unverified": status.HTTP_409_CONFLICT,
     "follow_up_already_sent": status.HTTP_409_CONFLICT,
+    "follow_up_skipped": status.HTTP_409_CONFLICT,
     "recipient_suppressed": status.HTTP_409_CONFLICT,
     "invalid_suppression": status.HTTP_400_BAD_REQUEST,
     "suppression_missing": status.HTTP_404_NOT_FOUND,

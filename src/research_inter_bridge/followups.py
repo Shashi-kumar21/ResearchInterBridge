@@ -446,7 +446,7 @@ def require_still_wanted(
         "SELECT 1 FROM follow_ups WHERE send_id = ? AND status <> 'prepared'", (send_id,)
     ).fetchone()
     if skipped is not None:
-        raise SendError("this follow-up was skipped.", code="follow_up_suppressed")
+        raise SendError("you skipped this follow-up.", code="follow_up_skipped")
     if coverage_reason(connection, send_id=send_id, now=now or datetime.now(UTC)) is not None:
         raise SendError(
             "replies could not be checked recently, so the follow-up was not sent.",
@@ -458,8 +458,16 @@ def require_still_wanted(
 def require_no_other(
     connection: sqlite3.Connection, *, send_id: int, exclude_send_id: int | None = None
 ) -> None:
-    """Exactly one live follow-up of a send, at queue and at claim (QA B3 on #78)."""
+    """Exactly one live follow-up of a send, at queue and at claim (QA B3 on #78).
 
+    A follow-up the student skipped is refused too (QA k1 on #78).
+    """
+
+    skipped = connection.execute(
+        "SELECT 1 FROM follow_ups WHERE send_id = ? AND status = 'skipped'", (send_id,)
+    ).fetchone()
+    if skipped is not None:
+        raise SendError("you skipped this follow-up.", code="follow_up_skipped")
     marks = ", ".join("?" for _ in LIVE)
     other = connection.execute(
         f"SELECT status FROM email_sends WHERE follow_up_of_send_id = ? "  # noqa: S608

@@ -616,3 +616,19 @@ def test_r3_a_stale_account_never_blocks_a_healthy_students_follow_up(
     outcomes = followups.prepare_due(connection, settings(tmp_path), now=DUE)
 
     assert [(o.send_id, o.status) for o in outcomes] == [(send_id, "prepared")]
+
+
+def test_k1_a_skipped_follow_up_cannot_be_queued(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    from research_inter_bridge.errors import SendError
+
+    base = datetime.now(UTC)
+    user, draft_id, _ = sent(connection, tmp_path, base)
+    at = base + timedelta(days=10)
+    prepare(connection, tmp_path, at)
+    followups.skip(connection, user_id=user, draft_id=draft_id)
+
+    with pytest.raises(SendError) as excinfo:
+        approve_and_queue(connection, user, draft_id, at)
+    assert excinfo.value.code == "follow_up_skipped"

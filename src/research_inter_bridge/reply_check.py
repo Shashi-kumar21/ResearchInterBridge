@@ -380,6 +380,7 @@ def check_account(
         result.status = "started"
         return result
 
+    incomplete = False
     # Read back the Message-ID Gmail actually sent, once per sent message
     # (metadata only), so matching survives a rewritten client ID (QA B1 on #76).
     for pending in connection.execute(
@@ -400,6 +401,7 @@ def check_account(
                 )
             continue
         if status != 200:
+            incomplete = True  # retried next check (QA R1b on #78)
             continue
         found = _MESSAGE_ID.findall(_headers(meta.get("payload") or {}).get("message-id", ""))
         if found:
@@ -410,7 +412,6 @@ def check_account(
                 )
 
     added: list[tuple[str, str]] = []
-    incomplete = False
     last_entry: object | None = None
     cursor = str(row["history_id"])
     latest: object | None = None
@@ -470,6 +471,12 @@ def check_account(
         refs = _referenced_ids(message.headers)
         send = next((s for s in sends if _our_ids(s) & refs), sends[0])
         if refs and not refs & ours and not message.report:
+            if any(s["rfc_message_id"] is None for s in sends):
+                # Our real Message-ID is not known yet (read-back failed, not
+                # reached, or missing), so this may still be a reply: read it
+                # again next time rather than skip it (QA R1b on #78).
+                incomplete = True
+                continue
             result.skipped += 1
             continue  # same thread, but not a reply to one of our messages
         with db.transaction(connection):
