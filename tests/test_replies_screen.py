@@ -153,8 +153,8 @@ def test_reply_routes(api: tuple[TestClient, int]) -> None:  # noqa: F811
         connection.execute(
             "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, message_id, "
             "status, send_after, created_at, updated_at, gmail_thread_id, claimed_at) "
-            "VALUES (?, ?, 1, 'h', '<x@y>', 'sent', 't', 't', 't', 'T1', 't')",
-            (user, draft_id),
+            "VALUES (?, ?, 1, 'h', '<x@y>', 'sent', 't', 't', 't', 'T1', ?)",
+            (user, draft_id, datetime.now(UTC).isoformat()),
         )
         send_id = int(connection.execute("SELECT MAX(id) FROM email_sends").fetchone()[0])
         reply_id = stored(connection, user, send_id, "positive")
@@ -169,6 +169,10 @@ def test_reply_routes(api: tuple[TestClient, int]) -> None:  # noqa: F811
         True,
     )
     assert "body" not in item and "text" not in item
+
+    health = client.get("/api/sending/health").json()
+    assert health["complaints"] is None and health["auto_promotion"] is False
+    assert "too_few_sent" in health["reasons"]
 
     changed = client.put(f"/api/replies/{reply_id}", json={"reply_class": "neutral"})
     assert changed.status_code == 200 and changed.json()["reply_class"] == "neutral"
@@ -362,3 +366,28 @@ def test_salutation_follows_the_verified_title_and_no_double_re(
 
     assert draft.current.body.startswith("Dear Jane Doe,")
     assert draft.current.subject == "Re: Earlier thread"
+
+
+def test_p1_an_overlong_professor_id_falls_back_to_ours(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    user, _, send_id = sent(connection, tmp_path, datetime.now(UTC))
+    long_id = "<" + "a" * 200 + "@mail.example.edu>"
+    reply_id = stored(connection, user, send_id, "positive", their_id=long_id)
+
+    in_reply_to, references, _ = replies.thread_for(connection, reply_id, None)
+
+    assert in_reply_to == RFC and references == (RFC,)
+
+
+def test_p2_a_second_response_says_when_it_sets_aside_unapproved_edits(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    user, _, send_id, first = response(connection, tmp_path, "positive")
+    second = stored(connection, user, send_id, "meeting", n=2)
+    assert not replies.replaces_unapproved_response(connection, user_id=user, reply_id=first)
+
+    replies.response_draft(connection, user_id=user, reply_id=first)
+
+    assert not replies.replaces_unapproved_response(connection, user_id=user, reply_id=first)
+    assert replies.replaces_unapproved_response(connection, user_id=user, reply_id=second)

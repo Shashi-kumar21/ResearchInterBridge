@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from "react";
 
+import { REPLIES_CHANGED } from "./replies-badge";
 import {
   ApiError,
   changeReplyClass,
@@ -102,7 +103,10 @@ export function RepliesList() {
     setBusy(true);
     setError(null);
     action()
-      .then(then)
+      .then((value) => {
+        then(value);
+        window.dispatchEvent(new Event(REPLIES_CHANGED)); // the header badge refreshes (QA p3)
+      })
       .catch((failure: unknown) => setError(describeApiError(failure)))
       .finally(() => setBusy(false));
   }
@@ -227,11 +231,14 @@ export function RepliesList() {
                           onClick={() =>
                             act(
                               () => prepareReplyResponse(item.id),
-                              ({ draft_id }) => {
+                              ({ draft_id, replaced_unapproved }) => {
                                 setPrepared((current) => ({ ...current, [item.id]: draft_id }));
                                 replace({ ...item, reviewed: true });
                                 setNotice(
-                                  "A response draft is ready in your drafts. Review it and approve it to send; nothing is sent automatically.",
+                                  (replaced_unapproved
+                                    ? "Your unapproved response to an earlier reply was set aside; it is kept in the draft's history. "
+                                    : "") +
+                                    "A response draft is ready in your drafts. Review it and approve it to send; nothing is sent automatically.",
                                 );
                               },
                             )

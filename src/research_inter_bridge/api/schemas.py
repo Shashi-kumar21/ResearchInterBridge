@@ -956,9 +956,28 @@ class ReplyClassRequest(_StrictModel):
     reply_class: ReplyClass
 
 
+class SendingHealthOut(BaseModel):
+    """The student's own sending signals (Phase 11f). Complaints are not visible."""
+
+    plan: Literal["free", "established"]
+    sent: int
+    first_sent_at: str | None
+    window: int
+    hard_bounces: int
+    hard_bounce_rate: float | None
+    stops_recent: int
+    complaints: int | None = None
+    complaints_note: str = "Spam complaints are not visible through the Gmail API."
+    uncovered: int
+    reasons: list[str]
+    auto_promotion: bool
+
+
 class ReplyCountOut(BaseModel):
     new_count: int
 
 
 class ResponseDraftOut(BaseModel):
     draft_id: int
+    #: An unapproved response to another reply was set aside; it stays in the history.
+    replaced_unapproved: bool = False

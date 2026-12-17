@@ -1325,6 +1325,12 @@ export function markReplyReviewed(replyId: number): Promise<ReplyItem> {
 }
 
 /** Prepare a response draft; it needs fresh approval and is never sent automatically. */
-export function prepareReplyResponse(replyId: number): Promise<{ readonly draft_id: number }> {
-  return request<{ readonly draft_id: number }>(`/api/replies/${replyId}/response`, { method: "POST" });
+export interface PreparedResponse {
+  readonly draft_id: number;
+  /** An unapproved response to another reply was set aside (kept in the history). */
+  readonly replaced_unapproved?: boolean;
+}
+
+export function prepareReplyResponse(replyId: number): Promise<PreparedResponse> {
+  return request<PreparedResponse>(`/api/replies/${replyId}/response`, { method: "POST" });
 }
