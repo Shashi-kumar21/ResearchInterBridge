@@ -1034,6 +1034,25 @@ export interface EmailAccount {
   readonly sent_last_24h?: number;
   /** Sends paused because of this account (reconnect, then resume all). */
   readonly paused_sends?: number;
+  /** Reply tracking is on (Phase 11, ADR-031). */
+  readonly reply_tracking?: boolean;
+  /** Google has granted read access for reply tracking. */
+  readonly read_permission?: boolean;
+}
+
+/** Turn reply tracking on; returns a Google consent URL the first time. */
+export function enableReplyTracking(
+  accountId: number,
+): Promise<{ readonly enabled: boolean; readonly authorization_url: string | null }> {
+  return request<{ readonly enabled: boolean; readonly authorization_url: string | null }>(
+    `/api/email-accounts/${accountId}/reply-tracking`,
+    { method: "POST" },
+  );
+}
+
+/** Stop reading replies (no Google revoke: sending keeps working). */
+export function disableReplyTracking(accountId: number): Promise<EmailAccount> {
+  return request<EmailAccount>(`/api/email-accounts/${accountId}/reply-tracking`, { method: "DELETE" });
 }
 
 /** Re-queue every paused send from this account (after reconnecting). */
@@ -1045,7 +1064,7 @@ export function resumeAccountSends(accountId: number): Promise<{ readonly resume
 
 export interface SuppressionEntry {
   readonly address: string;
-  readonly reason: "opt_out" | "rejection" | "not_interested";
+  readonly reason: "opt_out" | "rejection" | "not_interested" | "stop";
   readonly created_at: string;
 }
 

@@ -127,6 +127,7 @@ from .schemas import (
     PublicationDetailOut,
     PublicationOut,
     RegisterRequest,
+    ReplyTrackingOut,
     ResumeAllOut,
     ReviewItemOut,
     ReviewOut,
@@ -221,6 +222,7 @@ EMAIL_ACCOUNT_STATUS_CODES: dict[str, int] = {
     "email_account_taken": status.HTTP_409_CONFLICT,
     "token_unreadable": status.HTTP_409_CONFLICT,
     "oauth_redirect_invalid": status.HTTP_400_BAD_REQUEST,
+    "read_scope_missing": status.HTTP_409_CONFLICT,
 }
 
 SEND_STATUS_CODES: dict[str, int] = {
@@ -1835,6 +1837,8 @@ def _email_account_out(
         scopes=list(account.scopes),
         connected_at=account.connected_at,
         needs_reauth=account.needs_reauth,
+        reply_tracking=account.reply_tracking,
+        read_permission=account.can_read,
         warmup_day=usage.warmup_day if usage else None,
         daily_ceiling=usage.ceiling if usage else plan_cap,
         sent_last_24h=usage.sent_last_24h if usage else 0,
@@ -1903,6 +1907,7 @@ def finish_gmail_connection(
         user_id = auth.resolve_session(connection, token).user_id
     except AuthError:
         return back("gmail_error=session_expired")
+    purpose = gmail_oauth.purpose_of(connection, state)
     try:
         _check_oauth_budget(connection, user_id)
         gmail_oauth.callback(
@@ -1919,7 +1924,7 @@ def finish_gmail_connection(
         return back("gmail_error=rate_limited")
     except email_accounts.EmailAccountError as exc:
         return back(f"gmail_error={exc.code}")
-    return back("gmail=connected")
+    return back("gmail=tracking_on" if purpose == "read" else "gmail=connected")
 
 
 @router.delete(
@@ -2308,3 +2313,60 @@ def batch_send_drafts(
             )
         )
     )
+
+
+# --------------------------------------------------------------------------- #
+# reply tracking (Phase 11a, ADR-031)
+# --------------------------------------------------------------------------- #
+
+
+@router.post(
+    "/email-accounts/{account_id}/reply-tracking",
+    response_model=ReplyTrackingOut,
+    tags=["email-accounts"],
+)
+def enable_reply_tracking(
+    account_id: Annotated[int, Path(ge=1)],
+    account: CurrentAccount,
+    token: Token,
+    connection: Connection,
+    settings: SettingsDep,
+) -> ReplyTrackingOut:
+    """Turn reply tracking on. If Google has not granted read access yet, return the
+    consent URL (incremental: the send permission stays)."""
+
+    _check_oauth_budget(connection, account.user_id)
+    vault = email_accounts.vault_from_settings(settings)
+    target = email_accounts.get_account(connection, user_id=account.user_id, account_id=account_id)
+    if target.can_read:
+        email_accounts.set_reply_tracking(
+            connection, user_id=account.user_id, account_id=account_id, enabled=True
+        )
+        return ReplyTrackingOut(enabled=True)
+    started = gmail_oauth.start(
+        connection,
+        vault,
+        settings,
+        user_id=account.user_id,
+        session_token=token,
+        purpose="read",
+        account_id=account_id,
+    )
+    return ReplyTrackingOut(enabled=False, authorization_url=started.authorization_url)
+
+
+@router.delete(
+    "/email-accounts/{account_id}/reply-tracking",
+    response_model=EmailAccountOut,
+    tags=["email-accounts"],
+)
+def disable_reply_tracking(
+    account_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> EmailAccountOut:
+    """Stop reading and delete the history cursor. No Google revoke: that would also
+    remove the send permission (QA B1 on #74). Disconnect to remove read access."""
+
+    updated = email_accounts.set_reply_tracking(
+        connection, user_id=account.user_id, account_id=account_id, enabled=False
+    )
+    return _email_account_out(updated, connection, account.user_id)

@@ -33,6 +33,9 @@ from .logging import get_logger
 
 logger = get_logger(__name__)
 
+#: The opt-in read scope for reply tracking (ADR-031).
+READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+
 #: A revoke callable gets the plain refresh token and raises on failure.
 Revoker = Callable[[str], None]
 
@@ -89,6 +92,12 @@ class ConnectedAccount:
     updated_at: str
     #: Google refused the stored token; the student must reconnect (ADR-028).
     needs_reauth: bool = False
+    #: Reply tracking is on (ADR-031); requires the read scope.
+    reply_tracking: bool = False
+
+    @property
+    def can_read(self) -> bool:
+        return READ_SCOPE in self.scopes
 
 
 def save_account(
@@ -190,6 +199,48 @@ def refresh_token(
     """The decrypted refresh token, for the send path only. Never log the result."""
 
     return vault.decrypt(str(_owned_row(connection, user_id, account_id)["refresh_token_enc"]))
+
+
+def set_reply_tracking(
+    connection: sqlite3.Connection, *, user_id: int, account_id: int, enabled: bool
+) -> ConnectedAccount:
+    """Turn reply tracking on (needs the read scope) or off.
+
+    Off stops all reading and deletes the history cursor. It does **not** revoke
+    at Google: a revoke drops the whole grant, ``gmail.send`` included (QA B1 on
+    #74). Removing the read permission entirely means disconnecting.
+    """
+
+    account = get_account(connection, user_id=user_id, account_id=account_id)
+    if enabled and not account.can_read:
+        raise EmailAccountError(
+            "allow read access first; Google will ask once.", code="read_scope_missing"
+        )
+    stamp = db.utc_now()
+    with db.transaction(connection):
+        if enabled:
+            connection.execute(
+                "UPDATE connected_email_accounts SET reply_tracking = 1, "
+                "read_granted_at = COALESCE(read_granted_at, ?), updated_at = ? "
+                "WHERE id = ? AND user_id = ?",
+                (stamp, stamp, account_id, user_id),
+            )
+        else:
+            connection.execute(
+                "UPDATE connected_email_accounts SET reply_tracking = 0, history_id = NULL, "
+                "updated_at = ? WHERE id = ? AND user_id = ?",
+                (stamp, account_id, user_id),
+            )
+        db.record_audit_event(
+            connection,
+            actor=f"user:{user_id}",
+            action="email_account.reply_tracking",
+            outcome="success",
+            target_type="email_account",
+            target_id=str(account_id),
+            metadata={"enabled": enabled},
+        )
+    return get_account(connection, user_id=user_id, account_id=account_id)
 
 
 def mark_needs_reauth(connection: sqlite3.Connection, *, account_id: int) -> None:
@@ -313,4 +364,5 @@ def _row_to_account(row: sqlite3.Row) -> ConnectedAccount:
         connected_at=str(row["connected_at"]),
         updated_at=str(row["updated_at"]),
         needs_reauth=bool(row["needs_reauth"]),
+        reply_tracking=bool(row["reply_tracking"]),
     )

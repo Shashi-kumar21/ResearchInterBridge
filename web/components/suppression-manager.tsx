@@ -21,6 +21,7 @@ const REASONS: Readonly<Record<SuppressionEntry["reason"], string>> = {
   opt_out: "You added it",
   rejection: "The professor declined",
   not_interested: "The professor was not interested",
+  stop: "The professor asked you to stop",
 };
 
 export function SuppressionManager() {

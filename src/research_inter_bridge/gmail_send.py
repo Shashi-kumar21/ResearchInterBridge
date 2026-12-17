@@ -43,6 +43,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 from . import email_accounts
 from .config import Settings
@@ -184,8 +185,22 @@ def access_token(refresh_token: str, settings: Settings, *, call: HttpCall | Non
     raise GmailError("Google refused the token request.", code="gmail_rejected")
 
 
+@dataclass(frozen=True, slots=True)
+class Sent:
+    """Gmail's ids for a sent message; the thread id matches replies (ADR-031)."""
+
+    message_id: str
+    thread_id: str | None
+
+
 def send_raw(token: str, raw: bytes, *, call: HttpCall | None = None) -> str:
     """Send an RFC 5322 message; returns Gmail's message id."""
+
+    return send_raw_full(token, raw, call=call).message_id
+
+
+def send_raw_full(token: str, raw: bytes, *, call: HttpCall | None = None) -> Sent:
+    """Send an RFC 5322 message; returns Gmail's message and thread ids."""
 
     body = json.dumps({"raw": base64.urlsafe_b64encode(raw).decode("ascii")}).encode("ascii")
     try:
@@ -205,7 +220,8 @@ def send_raw(token: str, raw: bytes, *, call: HttpCall | None = None) -> str:
         ) from exc
     message_id = payload.get("id")
     if status == 200 and isinstance(message_id, str) and message_id:
-        return message_id
+        thread = payload.get("threadId")
+        return Sent(message_id, thread if isinstance(thread, str) and thread else None)
     reasons = _reasons(payload)
     if reasons & MISCONFIGURED_REASONS:
         raise _misconfigured(status, reasons)
@@ -243,12 +259,29 @@ def send(
 ) -> str:
     """Refresh a token in memory, send, and flag the account on a reauth failure."""
 
+    return send_full(
+        connection, vault, settings, user_id=user_id, account_id=account_id, raw=raw, call=call
+    ).message_id
+
+
+def send_full(
+    connection: sqlite3.Connection,
+    vault: TokenVault,
+    settings: Settings,
+    *,
+    user_id: int,
+    account_id: int,
+    raw: bytes,
+    call: HttpCall | None = None,
+) -> Sent:
+    """As :func:`send`, also returning Gmail's thread id."""
+
     refresh = email_accounts.refresh_token(
         connection, vault, user_id=user_id, account_id=account_id
     )
     try:
         token = access_token(refresh, settings, call=call)
-        return send_raw(token, raw, call=call)
+        return send_raw_full(token, raw, call=call)
     except GmailError as exc:
         if exc.code == "gmail_reauth_needed":
             email_accounts.mark_needs_reauth(connection, account_id=account_id)
