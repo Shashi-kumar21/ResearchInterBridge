@@ -372,7 +372,16 @@ def response_draft(connection: sqlite3.Connection, *, user_id: int, reply_id: in
         "('queued', 'sending', 'paused') LIMIT 1",
         (draft_id,),
     ).fetchone()
-    if current.approval is not None or waiting is not None:
+    # An approval already used by a send is history; an unused one is the
+    # student's pending decision and must not be replaced (QA B5 on #79).
+    unused_approval = current.approval is not None and (
+        connection.execute(
+            "SELECT 1 FROM email_sends WHERE draft_id = ? AND version_no = ? LIMIT 1",
+            (draft_id, current.current.version_no),
+        ).fetchone()
+        is None
+    )
+    if unused_approval or waiting is not None:
         raise SendError(
             "this draft is approved or has an email waiting to be sent; withdraw or undo it "
             "before preparing a response.",
