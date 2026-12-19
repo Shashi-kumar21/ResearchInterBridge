@@ -9,6 +9,8 @@ Every plan is free (task.md §15). A plan only sets the daily send cap:
   uses real signals (:mod:`send_health`): at least 14 days and 20 first-contact
   emails, a hard-bounce rate of 5% or less over the last 50, no stop request in
   30 days, and full reply-tracking coverage. Missing signals are never healthy.
+  An automatic promotion is taken back on a high bounce rate or a recent stop;
+  re-promotion then needs the Owner (ADR-032).
 
 No value can exceed :data:`config.PLAN_HARD_DAILY_MAX`.
 """
@@ -46,7 +48,9 @@ def limits_for(
     """
 
     if promote and settings.plan_auto_promotion:
-        _maybe_promote(connection, user_id, now or datetime.now(UTC))
+        moment = now or datetime.now(UTC)
+        _maybe_demote(connection, user_id, moment)
+        _maybe_promote(connection, user_id, moment)
     plan = plan_of(connection, user_id)
     daily = settings.plan_established_daily if plan == "established" else settings.plan_free_daily
     return Limits(plan=plan, user_daily=daily, global_daily=settings.send_global_daily)
@@ -101,6 +105,51 @@ def _maybe_promote(connection: sqlite3.Connection, user_id: int, now: datetime) 
                 metadata={
                     "plan": "established",
                     "sent": health.sent,
+                    "window": health.window,
+                    "hard_bounces": health.hard_bounces,
+                    "stops_recent": health.stops_recent,
+                },
+            )
+
+
+#: Signals that take an automatic promotion back (Owner decision, ADR-032).
+DEMOTE_ON = ("bounce_rate", "recent_stop")
+
+
+def _maybe_demote(connection: sqlite3.Connection, user_id: int, now: datetime) -> None:
+    """Return an *automatically* promoted student to free on bad signals.
+
+    Owner grants are never touched. The demotion row (source 'auto', plan
+    'free') also stops a later automatic re-promotion: only the Owner can grant
+    50 a day again, so a student cannot flip between plans.
+    """
+
+    row = connection.execute(
+        "SELECT plan, source FROM user_plans WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    if row is None or row["plan"] != "established" or row["source"] != "auto":
+        return
+    health = send_health.measure(connection, user_id=user_id, now=now)
+    found = [reason for reason in health.reasons if reason in DEMOTE_ON]
+    if not found:
+        return
+    with db.transaction(connection):
+        cursor = connection.execute(
+            "UPDATE user_plans SET plan = 'free', since = ? "
+            "WHERE user_id = ? AND plan = 'established' AND source = 'auto'",
+            (now.isoformat(), user_id),
+        )
+        if cursor.rowcount:
+            db.record_audit_event(
+                connection,
+                actor="system",
+                action="plan.demoted",
+                outcome="success",
+                target_type="user",
+                target_id=str(user_id),
+                metadata={
+                    "plan": "free",
+                    "reasons": found,
                     "window": health.window,
                     "hard_bounces": health.hard_bounces,
                     "stops_recent": health.stops_recent,

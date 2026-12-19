@@ -1284,9 +1284,15 @@ The plan and slices are in `docs/plan-phase-11.md`.
 * **Consequences:**
   * Promotion only happens for students who opted into `gmail.readonly`.
   * The thresholds are constants in `send_health.py`, reviewed by QA.
-* **Open for the Owner (QA d1):** promotion is one-way today.
-  * Proposed: while the flag is on, the same check demotes an
-    *auto*-promoted student back to `free` (audited) when it finds
-    `bounce_rate` or `recent_stop`. Owner grants are never touched.
-  * Not built until the Owner decides.
-
+* **Owner decisions (2026-12-19):**
+  * **Demotion (QA d1): yes, automatic promotions only.** While the flag is
+    on, the queue path checks an automatically promoted student first. On
+    `bounce_rate` or `recent_stop` they go back to `free`, audited as
+    `plan.demoted` with counts and reasons only.
+    * Owner grants are never touched.
+    * Missing or stale signals alone do not demote.
+    * After a demotion only the Owner can grant 50 a day again, so a student
+      can't flip between plans.
+  * **Follow-ups without reply tracking: kept off.** A follow-up is offered
+    only when reply tracking covered the original email (ADR-031,
+    `followups.coverage_reason`).
