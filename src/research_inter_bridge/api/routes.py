@@ -11,6 +11,7 @@ from fastapi import APIRouter, File, Form, Path, Query, Request, Response, Uploa
 from fastapi.responses import RedirectResponse
 
 from .. import (
+    account_deletion,
     activity,
     auth,
     batch,
@@ -62,6 +63,7 @@ from .deps import (
 )
 from .schemas import (
     AccountOut,
+    AccountRevokeOut,
     ActivityEventOut,
     ActivityOut,
     BatchApproveRequest,
@@ -89,6 +91,7 @@ from .schemas import (
     DashboardOut,
     DeadlineOut,
     DeleteAccountRequest,
+    DeletionOut,
     DepartmentListOut,
     DepartmentOut,
     DocumentListOut,
@@ -752,44 +755,42 @@ def export_data(
     return auth.export_account_data(connection, account.user_id)
 
 
-@router.delete(
-    "/auth/account",
-    status_code=status.HTTP_204_NO_CONTENT,
-    response_model=None,
-    tags=["auth"],
-)
+@router.delete("/auth/account", response_model=DeletionOut, tags=["auth"])
 def delete_account(
     payload: DeleteAccountRequest,
     account: CurrentAccount,
     connection: Connection,
     settings: SettingsDep,
     response: Response,
-) -> None:
-    """Delete the account and its data, after re-checking the password.
+) -> DeletionOut:
+    """Delete the account and its data at once, after re-checking the password.
 
     The password is required again because a stolen session must not be enough
-    to destroy a student's work. Deletion removes profile rows, stored documents
-    (files included), facts, consents and every session, then clears the cookie.
+    to destroy a student's work; tries are rate-limited. Queued sends are
+    cancelled, a send in flight gets a bounded wait, and every Gmail account is
+    revoked at Google concurrently with a capped total; the result says, per
+    account, whether access was removed (Phase 12d).
     """
 
-    def revoke_gmail(conn: sqlite3.Connection, user_id: int) -> None:
-        # Revoke at Google first; rows are deleted even if Google is unreachable.
-        if settings.gmail_enabled:
-            email_accounts.revoke_all(
-                conn,
-                email_accounts.vault_from_settings(settings),
-                user_id=user_id,
-                revoke=gmail_oauth.revoke,
-            )
-
-    auth.delete_account(
+    ratelimit.check(
+        connection, rule=ratelimit.DELETE_RULE, client=ratelimit.user_subject(account.user_id)
+    )
+    outcome = account_deletion.delete(
         connection,
+        settings,
         user_id=account.user_id,
         password=payload.password,
         data_directory=settings.data_directory,
-        before_delete=revoke_gmail,
+        revoke=gmail_oauth.revoke,
     )
     clear_session_cookie(response, settings)
+    response.headers["Cache-Control"] = "no-store"
+    return DeletionOut(
+        accounts=[AccountRevokeOut(email=a.email, result=a.result) for a in outcome.accounts],
+        send_in_flight=outcome.send_in_flight,
+        cancelled_sends=outcome.cancelled_sends,
+        google_permissions_url=account_deletion.GOOGLE_PERMISSIONS_URL,
+    )
 
 
 @router.get("/consents", response_model=ConsentListOut, tags=["consent"])

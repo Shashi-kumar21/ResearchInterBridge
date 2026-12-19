@@ -402,9 +402,11 @@ def test_disconnect_revokes_and_account_deletion_revokes_first(
     _connect(client)
     before = len(google.calls)
     deleted = client.request(
-        "DELETE", "/api/auth/account", json={"password": "correct horse battery staple"}
+        "DELETE",
+        "/api/auth/account",
+        json={"password": "correct horse battery staple", "confirm": "DELETE"},
     )
-    assert deleted.status_code == 204
+    assert deleted.status_code == 200
     assert google.calls[before][0] == gmail_oauth.REVOKE_URL
 
 

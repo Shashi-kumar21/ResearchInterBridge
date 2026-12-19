@@ -421,11 +421,11 @@ def _finish(
     connection: sqlite3.Connection, row: sqlite3.Row, status: str, code: str, moment: datetime
 ) -> str:
     with db.transaction(connection):
-        connection.execute(
+        changed = connection.execute(
             "UPDATE email_sends SET status = ?, error_code = ?, updated_at = ? "
             "WHERE id = ? AND status = 'sending'",
             (status, code, _iso(moment), int(row["id"])),
-        )
+        ).rowcount
         _audit(
             connection,
             int(row["user_id"]),
@@ -433,7 +433,10 @@ def _finish(
             f"email.send_{status}",
             {"draft_id": int(row["draft_id"]), "error_code": code},
         )
-        _notify_send(connection, int(row["user_id"]), int(row["id"]), status, code)
+        if changed:
+            # The row is gone when the account was deleted mid-send (Phase 12d):
+            # there is no one left to notify.
+            _notify_send(connection, int(row["user_id"]), int(row["id"]), status, code)
     return status
 
 

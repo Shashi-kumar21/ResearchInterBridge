@@ -215,6 +215,28 @@ export function loginAccount(input: LoginInput): Promise<SessionResponse> {
   });
 }
 
+/** Everything stored about the student, as JSON (no password hash, no tokens). */
+export function exportAccount(): Promise<Record<string, unknown>> {
+  return request("/api/auth/export");
+}
+
+export interface AccountRevoke {
+  readonly email: string;
+  readonly result: "revoked" | "failed" | "timeout" | "not_attempted";
+}
+
+export interface DeletionResult {
+  readonly accounts: readonly AccountRevoke[];
+  readonly send_in_flight: boolean;
+  readonly cancelled_sends: number;
+  readonly google_permissions_url: string;
+}
+
+/** Delete the account at once; the student re-enters the password and types DELETE. */
+export function deleteAccount(password: string): Promise<DeletionResult> {
+  return request("/api/auth/account", { method: "DELETE", body: { password, confirm: "DELETE" } });
+}
+
 export function signOut(): Promise<void> {
   return request<void>("/api/auth/logout", { method: "POST" });
 }

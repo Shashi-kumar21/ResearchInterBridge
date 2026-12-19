@@ -40,6 +40,23 @@ class ConsentRequest(_StrictModel):
 
 class DeleteAccountRequest(_StrictModel):
     password: str
+    #: The student types DELETE to confirm (Phase 12d).
+    confirm: Literal["DELETE"]
+
+
+class AccountRevokeOut(BaseModel):
+    email: str
+    #: revoked, failed, timeout or not_attempted.
+    result: str
+
+
+class DeletionOut(BaseModel):
+    """What happened, per Gmail account, so the student knows what is left to do."""
+
+    accounts: list[AccountRevokeOut]
+    send_in_flight: bool
+    cancelled_sends: int
+    google_permissions_url: str
 
 
 class AccountOut(BaseModel):

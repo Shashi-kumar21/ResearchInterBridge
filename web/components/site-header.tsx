@@ -25,6 +25,7 @@ export function SiteHeader() {
         <Link href="/replies">Replies</Link>
         <NotificationBell />
         <Link href="/activity">Activity</Link>
+        <Link href="/settings">Settings</Link>
         <Link href="/accounts">Accounts</Link>
         <Link href="/consent">Consent</Link>
         <Link href="/login">Sign in</Link>
