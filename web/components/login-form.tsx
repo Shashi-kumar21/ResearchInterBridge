@@ -47,8 +47,8 @@ export function LoginForm() {
           <time dateTime={session.expires_at}>{session.expires_at}</time>.
         </p>
         <div className="button-row">
-          <a className="button" href="/onboarding">
-            Continue to your profile
+          <a className="button" href="/dashboard">
+            Continue to your dashboard
           </a>
           <a className="button button-quiet" href="/consent">
             Consent and privacy settings

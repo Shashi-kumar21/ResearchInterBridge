@@ -15,6 +15,7 @@ from .. import (
     batch,
     consent,
     cv_suggestions,
+    dashboard,
     discovery,
     documents,
     email_accounts,
@@ -22,6 +23,7 @@ from .. import (
     followups,
     gmail_oauth,
     matching,
+    notifications,
     parsing,
     plans,
     profiles,
@@ -81,6 +83,8 @@ from .schemas import (
     CvSuggestionOut,
     CvVersionListOut,
     CvVersionOut,
+    DashboardOut,
+    DeadlineOut,
     DeleteAccountRequest,
     DepartmentListOut,
     DepartmentOut,
@@ -119,6 +123,9 @@ from .schemas import (
     LoginRequest,
     MatchOut,
     MeOut,
+    NotificationCountOut,
+    NotificationListOut,
+    NotificationOut,
     OAuthStartOut,
     ParseOut,
     ProfileOut,
@@ -262,6 +269,7 @@ SEND_STATUS_CODES: dict[str, int] = {
     "reply_is_bounce": status.HTTP_409_CONFLICT,
     "reply_not_answerable": status.HTTP_409_CONFLICT,
     "reply_response_conflict": status.HTTP_409_CONFLICT,
+    "notification_missing": status.HTTP_404_NOT_FOUND,
     "reply_subject_too_long": status.HTTP_409_CONFLICT,
     "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
     "invalid_timezone": status.HTTP_400_BAD_REQUEST,
@@ -2438,6 +2446,97 @@ def _new_count(items: Sequence[replies.ReplyItem]) -> int:
 
     wanted = (*replies.ANSWERABLE, "needs_review")
     return sum(1 for item in items if not item.reply.reviewed and item.reply.cls in wanted)
+
+
+@router.get("/dashboard", response_model=DashboardOut, tags=["dashboard"])
+def get_dashboard(
+    account: CurrentAccount, connection: Connection, settings: SettingsDep, response: Response
+) -> DashboardOut:
+    """Every workflow's state in one read; counts only, never promotes a plan."""
+
+    response.headers["Cache-Control"] = "no-store"
+    home = dashboard.build(connection, settings, user_id=account.user_id)
+    return DashboardOut(
+        has_profile=home.has_profile,
+        profile_percent=home.profile_percent,
+        profile_missing=list(home.profile_missing),
+        facts=home.facts,
+        documents=home.documents,
+        cv_versions=home.cv_versions,
+        cv_approved=home.cv_approved,
+        cv_suggestions_pending=home.cv_suggestions_pending,
+        shortlist=home.shortlist,
+        deadlines=[DeadlineOut(**vars(d)) for d in home.deadlines],
+        drafts=home.drafts,
+        sends=home.sends,
+        replies=home.replies,
+        follow_ups_pending=home.follow_ups_pending,
+        accounts=home.accounts,
+        plan=home.plan,
+        daily_cap=home.daily_cap,
+        health_reasons=list(home.health_reasons),
+        notifications_unread=home.notifications_unread,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# notifications (Phase 12a, ADR-033)
+# --------------------------------------------------------------------------- #
+
+
+@router.get("/notifications", response_model=NotificationListOut, tags=["notifications"])
+def list_notifications(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> NotificationListOut:
+    """The newest notifications, in-app only. No content: kinds and targets."""
+
+    response.headers["Cache-Control"] = "no-store"
+    items = notifications.listing(connection, user_id=account.user_id)
+    return NotificationListOut(
+        notifications=[
+            NotificationOut(
+                id=n.id,
+                kind=n.kind,
+                target_type=n.target_type,
+                target_id=n.target_id,
+                created_at=n.created_at,
+                read_at=n.read_at,
+                available=n.available,
+            )
+            for n in items
+        ],
+        unread=notifications.unread_count(connection, user_id=account.user_id),
+    )
+
+
+@router.get("/notifications/count", response_model=NotificationCountOut, tags=["notifications"])
+def count_notifications(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> NotificationCountOut:
+    response.headers["Cache-Control"] = "no-store"
+    return NotificationCountOut(
+        unread=notifications.unread_count(connection, user_id=account.user_id)
+    )
+
+
+@router.post(
+    "/notifications/{notification_id}/read",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+    tags=["notifications"],
+)
+def read_notification(
+    notification_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> None:
+    _check_draft_budget(connection, account.user_id)
+    notifications.mark_read(connection, user_id=account.user_id, notification_id=notification_id)
+
+
+@router.post("/notifications/read-all", response_model=NotificationCountOut, tags=["notifications"])
+def read_all_notifications(account: CurrentAccount, connection: Connection) -> NotificationCountOut:
+    _check_draft_budget(connection, account.user_id)
+    notifications.mark_all_read(connection, user_id=account.user_id)
+    return NotificationCountOut(unread=0)
 
 
 @router.get("/sending/health", response_model=SendingHealthOut, tags=["sends"])

@@ -41,7 +41,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from . import classifier, db, email_accounts, gmail_send, replies
+from . import classifier, db, email_accounts, gmail_send, notifications, replies
 from .config import Settings
 from .logging import get_logger
 
@@ -274,7 +274,18 @@ def _record(
             next(iter(_MESSAGE_ID.findall(message.headers.get("message-id", ""))), None),
         ),
     )
-    return (int(cursor.lastrowid or 0), result) if cursor.rowcount else None
+    if not cursor.rowcount:
+        return None
+    reply_id = int(cursor.lastrowid or 0)
+    notifications.for_reply(
+        connection,
+        user_id=user_id,
+        reply_id=reply_id,
+        send_id=send_id,
+        cls=result.cls,
+        bounce_status=result.bounce_status,
+    )
+    return reply_id, result
 
 
 def _return_iso(value: tuple[int, ...] | None, received: datetime) -> str | None:
@@ -357,7 +368,7 @@ def check_account(
             connection, user_id=user_id, account_id=account_id, enabled=False
         )
         with db.transaction(connection):
-            db.record_audit_event(
+            audit_id = db.record_audit_event(
                 connection,
                 actor="system",
                 action="email_account.reply_tracking_lost",
@@ -365,6 +376,14 @@ def check_account(
                 target_type="email_account",
                 target_id=str(account_id),
                 metadata={"reason": "insufficient_permissions"},
+            )
+            notifications.add(
+                connection,
+                user_id=user_id,
+                kind="reply_tracking_lost",
+                target_type="email_account",
+                target_id=account_id,
+                event_key=f"account:{account_id}:{audit_id}",
             )
         logger.warning("reply tracking lost account=%s (read permission missing)", account_id)
         return CheckResult(status="tracking_lost", calls=result.calls)

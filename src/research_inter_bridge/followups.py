@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from . import db, drafts, profiles, schedule, suppression, timezones
+from . import db, drafts, notifications, profiles, schedule, suppression, timezones
 from . import faculty as faculty_service
 from .config import Settings
 from .errors import ResearchInterBridgeError, SendError
@@ -241,7 +241,7 @@ def _record(
     reason: str | None,
     version_no: int | None = None,
 ) -> None:
-    connection.execute(
+    cursor = connection.execute(
         "INSERT INTO follow_ups (user_id, send_id, draft_id, version_no, due_at, status, reason, "
         "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (send_id) DO NOTHING",
         (
@@ -255,6 +255,15 @@ def _record(
             db.utc_now(),
         ),
     )
+    if cursor.rowcount and status == "prepared":
+        notifications.add(
+            connection,
+            user_id=int(row["user_id"]),
+            kind="follow_up_ready",
+            target_type="email_draft",
+            target_id=int(row["draft_id"]),
+            event_key=f"send:{int(row['id'])}",
+        )
 
 
 def prepare_due(
