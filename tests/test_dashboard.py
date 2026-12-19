@@ -113,3 +113,28 @@ def test_the_route_is_scoped_to_the_student(tmp_path: Path) -> None:
         assert client.get("/api/dashboard").headers["cache-control"] == "no-store"
         client.cookies.clear()
         assert client.get("/api/dashboard").status_code == 401
+
+
+def test_a_new_student_without_a_profile_gets_a_home_screen(tmp_path: Path) -> None:
+    """QA B1 on #84: sign-in continues here before any profile exists."""
+
+    from research_inter_bridge.api import create_app
+    from research_inter_bridge.config import Settings
+    from tests.test_api_drafts import CONSENTS, PASSWORD
+
+    config = Settings(database_path=tmp_path / "api.db", data_directory=tmp_path / "d")  # type: ignore[call-arg]
+    with TestClient(create_app(config)) as client:
+        registered = client.post(
+            "/api/auth/register",
+            json={"email": "new@example.edu", "password": PASSWORD, "consents": CONSENTS},
+        )
+        assert registered.status_code == 201
+
+        response = client.get("/api/dashboard")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["has_profile"] is False and body["profile_percent"] == 0
+        assert len(body["profile_missing"]) >= 5
+        assert body["drafts"] == {"total": 0, "approved": 0} and body["sends"] == {"bounced": 0}
+        assert body["follow_ups_pending"] == 0 and body["plan"] == "free"

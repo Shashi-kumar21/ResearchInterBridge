@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 
 from . import notifications, plans, profiles, send_health
 from .config import Settings
+from .errors import ProfileNotFoundError
 
 #: Deadlines shown on the home screen.
 DEADLINES = 5
@@ -43,6 +44,8 @@ class Deadline:
 
 @dataclass(frozen=True)
 class Dashboard:
+    #: False for a new student who has not saved a profile yet (QA B1 on #84).
+    has_profile: bool
     profile_percent: int
     profile_missing: tuple[str, ...]
     facts: dict[str, int]
@@ -77,7 +80,16 @@ def build(
     now: datetime | None = None,
 ) -> Dashboard:
     moment = now or datetime.now(UTC)
-    completeness = profiles.completeness(profiles.load_profile(connection, user_id))
+    try:
+        completeness = profiles.completeness(profiles.load_profile(connection, user_id))
+        has_profile = True
+    except ProfileNotFoundError:
+        # A new student: the home screen starts with the profile, everything else is 0.
+        completeness = profiles.Completeness(
+            percent=0,
+            missing=tuple(label for label, _ in profiles.COMPLETENESS_FIELDS.values()),
+        )
+        has_profile = False
     facts = _grouped(
         connection,
         "SELECT status, COUNT(*) FROM profile_facts WHERE user_id = ? GROUP BY status",
@@ -118,7 +130,9 @@ def build(
             (user_id, moment.date().isoformat(), DEADLINES),
         )
     )
-    # A draft is approved when its newest version holds a matching approval.
+    # A draft is approved when its newest version holds an approval. The content
+    # hash is not compared here: the migration-17 triggers delete an approval on
+    # any edit, as drafts.summaries() relies on too (QA n1 on #84).
     draft_row = connection.execute(
         "SELECT COUNT(*), SUM(EXISTS (SELECT 1 FROM email_approvals AS a "
         "JOIN draft_versions AS v ON v.id = a.draft_version_id WHERE a.draft_id = d.id "
@@ -137,6 +151,8 @@ def build(
         "SELECT class, COUNT(*) FROM email_replies WHERE user_id = ? GROUP BY class",
         (user_id,),
     )
+    # Hard bounces on any email (first contact, follow-up or response); the
+    # first-contact rate behind the plan is send_health's (QA n2 on #84).
     sends["bounced"] = int(
         connection.execute(
             "SELECT COUNT(DISTINCT send_id) FROM email_replies WHERE user_id = ? "
@@ -166,6 +182,7 @@ def build(
     limits = plans.limits_for(connection, settings, user_id=user_id)  # read only: never promotes
     health = send_health.measure(connection, user_id=user_id, now=moment)
     return Dashboard(
+        has_profile=has_profile,
         profile_percent=completeness.percent,
         profile_missing=completeness.missing,
         facts=facts,

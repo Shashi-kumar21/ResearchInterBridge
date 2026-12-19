@@ -2457,6 +2457,7 @@ def get_dashboard(
     response.headers["Cache-Control"] = "no-store"
     home = dashboard.build(connection, settings, user_id=account.user_id)
     return DashboardOut(
+        has_profile=home.has_profile,
         profile_percent=home.profile_percent,
         profile_missing=list(home.profile_missing),
         facts=home.facts,

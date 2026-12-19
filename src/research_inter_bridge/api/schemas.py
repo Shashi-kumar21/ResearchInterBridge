@@ -986,6 +986,7 @@ class DeadlineOut(BaseModel):
 class DashboardOut(BaseModel):
     """Counts of stored rows only; each block names its source (Phase 12b)."""
 
+    has_profile: bool
     profile_percent: int
     profile_missing: list[str]
     facts: dict[str, int]

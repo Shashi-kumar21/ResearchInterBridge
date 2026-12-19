@@ -1326,6 +1326,8 @@ export interface DashboardDeadline {
 
 /** Counts of stored rows for every workflow (Phase 12b); nothing is estimated. */
 export interface DashboardData {
+  /** False for a new student who has not saved a profile yet. */
+  readonly has_profile: boolean;
   readonly profile_percent: number;
   readonly profile_missing: readonly string[];
   readonly facts: Readonly<Record<string, number>>;

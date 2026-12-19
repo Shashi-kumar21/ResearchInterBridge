@@ -99,6 +99,21 @@ export function DashboardHome() {
   const positive = n(r, "positive") + n(r, "meeting") + n(r, "documents");
   const closed = n(r, "rejection") + n(r, "stop");
   const problems = n(s, "failed") + n(s, "unknown") + n(s, "bounced");
+  if (!data.has_profile) {
+    return (
+      <ul className="grid" role="list">
+        <Card title="Start with your profile" href="/onboarding" action="Start with your profile">
+          <p>
+            Your profile is the first step: matches, CV suggestions and drafts all use the facts you
+            confirm there. Everything else on this page fills in as you go.
+          </p>
+        </Card>
+        <Card title="Notifications" href="/notifications" action="Open notifications">
+          <p>{data.notifications_unread ? `${data.notifications_unread} unread.` : "Nothing new."}</p>
+        </Card>
+      </ul>
+    );
+  }
   return (
     <ul className="grid" role="list">
       <Card
@@ -154,7 +169,7 @@ export function DashboardHome() {
           {n(data.drafts, "total")} drafts, {n(data.drafts, "approved")} approved.
         </p>
         <p>
-          {n(s, "queued")} scheduled, {n(s, "sent")} sent, {n(s, "failed")} failed, {n(s, "bounced")} bounced
+          {n(s, "queued")} scheduled, {n(s, "sent")} sent, {n(s, "failed")} failed, {n(s, "bounced")} bounced (any email)
           {n(s, "unknown") ? `, ${n(s, "unknown")} unknown (check your Gmail Sent folder)` : ""}.
         </p>
         {problems ? <p className="alert">Some emails need your attention.</p> : null}

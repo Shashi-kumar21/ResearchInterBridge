@@ -13,6 +13,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 const DATA = {
+  has_profile: true,
   profile_percent: 80,
   profile_missing: ["GPA"],
   facts: { pending: 2, confirmed: 5 },
@@ -70,6 +71,18 @@ describe("DashboardHome", () => {
     expect(screen.getByText(/2 interested, meeting or document requests; 1 to check/)).toBeVisible();
     expect(screen.getByText(/Not yet eligible for more because fewer than 20 first emails/)).toBeVisible();
     expect(screen.getByText("2 unread.")).toBeVisible();
+  });
+
+  it("starts a new student with the profile", async () => {
+    fetchMock.mockResolvedValue(json({ ...DATA, has_profile: false, profile_percent: 0 }));
+    render(<DashboardHome />);
+
+    const first = await screen.findByRole("listitem", { name: "Start with your profile" });
+    expect(within(first).getByRole("link", { name: "Start with your profile" })).toHaveAttribute(
+      "href",
+      "/onboarding",
+    );
+    expect(screen.queryByRole("listitem", { name: "Drafts and sending" })).toBeNull();
   });
 
   it("asks a signed-out visitor to sign in", async () => {
