@@ -1310,15 +1310,25 @@ The plan and slices are in `docs/plan-phase-11.md`.
     our domain. A notification stores the kind and target only, never
     content.
   * **Students see their own activity, sanitized.** It shows events from an
-    allowlist with the action, outcome and time, and never metadata. Audit
-    rows gain `subject_user_id` (`ON DELETE SET NULL`), so a deleted account
-    leaves the security record without the link to the person.
-  * **Account deletion is immediate.** The export is offered first. The
-    student re-enters the password and types a confirmation, and the
-    existing cascade does the rest. There is no grace period or scheduled
-    job.
+    allowlist with the action, outcome and time, and never metadata.
+    * Audit rows gain `subject_user_id` (`ON DELETE SET NULL`). Rows with
+      actor `user:N` are backfilled.
+    * After deletion, audit rows remain as a security record. They hold
+      **pseudonymous ids that point to no one** (`user:N` actors, `user_id`
+      in metadata, target ids) and no personal data.
+  * **Account deletion is immediate.**
+    * The export is offered first. The student re-enters the password
+      (rate-limited) and types a confirmation.
+    * Google access is revoked for every connected account, best effort with
+      a timeout. It never blocks the deletion, and the result is shown with
+      a link to Google's permissions page.
+    * A send already being sent may finish, and the student is told.
+    * The cascade does the rest. There is no grace period or scheduled job.
   * **QA verdicts are also posted on GitHub PRs,** as a durable record.
 * **Consequences:**
   * A student learns of new events when they next open the site. This is
     stated on the notifications page.
-  * Events from before migration 35 don't appear in Activity.
+  * Earlier system-actor events don't appear in Activity. Earlier student
+    events are backfilled.
+  * Notifications are keyed on the event (`event_key`), so a repeat of the
+    same kind of event notifies again.

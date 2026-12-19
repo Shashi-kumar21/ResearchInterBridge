@@ -9,11 +9,25 @@ decisions from 2026-12-19 are in ADR-033.
 
 * **Migration 34, `notifications` table:**
   * columns `id`, `user_id` (cascade), `kind`, `target_type`, `target_id`,
-    `created_at` and `read_at`;
-  * a unique key on `(user_id, kind, target_type, target_id)`, so an event
-    notifies once.
+    `event_key`, `created_at` and `read_at`;
+  * a unique key on `(user_id, kind, event_key)` (QA B1 on #82). It is keyed
+    on the event, not the target, so a repeat event notifies again:
+
+    | Kinds | `event_key` | On repeat |
+    | --- | --- | --- |
+    | `reply_answerable`, `reply_needs_review` | reply id | new event = new row |
+    | `follow_up_ready` | follow-up's original send id | new row per email |
+    | `send_failed`, `send_bounced`, `send_unknown` | send id | new row per send |
+    | `account_needs_reauth`, `reply_tracking_lost` | account id + the audit row id of the change | new row per occurrence |
+    | `plan_changed` | the `plan.*` audit row id | new row per change |
+
+    A retry of the same event (same key) is a no-op. Tests check that a
+    repeat notifies again, for every kind.
   * It holds no message text, addresses or professor names; the screen looks
     those up from the target.
+  * **When the target is gone** (reply sweep, draft or account deletion), a
+    notification shows "no longer available". Account deletion removes every
+    notification by cascade (QA n1).
 * **Producers:**
   * Each one runs inside the transaction of the event itself.
   * The kinds are:
@@ -38,7 +52,18 @@ decisions from 2026-12-19 are in ADR-033.
 ### 12b: dashboard home
 
 * **`GET /api/dashboard`:** one aggregate endpoint with a bounded number of
-  queries (counts only, plus the next 5 deadlines). It covers:
+  queries (counts only, plus the next 5 deadlines). A test counts the
+  statements with `set_trace_callback`, as in #80 (QA n2). Sources:
+  * profile, facts: `profiles`, `profile_facts`;
+  * CV: `cv_versions`, `cv_suggestions`;
+  * shortlist, deadlines: `shortlists`, `programs`;
+  * pipeline: `email_drafts`, `email_approvals`, `email_sends` (status, kind);
+  * replies: `email_replies` (current class);
+  * follow-ups: `follow_ups`;
+  * accounts: `connected_email_accounts`;
+  * plan: `user_plans` plus `send_health.measure`.
+
+  It covers:
   * profile completeness and confirmed facts;
   * CV versions and pending suggestions;
   * the shortlist and programs with upcoming deadlines;
@@ -55,11 +80,15 @@ decisions from 2026-12-19 are in ADR-033.
 ### 12c: activity and actionable errors
 
 * **Migration 35:** `audit_events.subject_user_id`, nullable and indexed,
-  `ON DELETE SET NULL`. The audit row stays a security record after deletion,
-  but the link to the student goes.
+  `ON DELETE SET NULL`.
   * `record_audit_event(..., user_id=...)` is set at the allowlisted call
     sites.
-  * Events from before the migration have no subject, and the screen says so.
+  * **Backfill** (QA A1): rows with actor `user:N` get `subject_user_id = N`
+    when that user exists, so most earlier events appear in Activity. Only
+    earlier *system*-actor events stay unlinked, and the screen says so.
+  * **After deletion:** the audit row stays as a security record. It keeps
+    pseudonymous ids (`user:N` actors, `user_id` in metadata, target ids)
+    that point to no one, with no personal data. ADR-033 says exactly this.
 * **`GET /api/activity`:**
   * The student's own events, from an **allowlist** of actions.
   * Each event carries the action, outcome, time and a link target.
@@ -77,11 +106,28 @@ decisions from 2026-12-19 are in ADR-033.
   * the password change;
   * sessions, with sign-out everywhere.
 * **Export:** download `GET /api/auth/export` as JSON.
-* **Delete (immediate):**
-  * The student is offered the export first.
-  * They then re-enter the password and type `DELETE`.
-  * The existing cascade deletes everything.
-  * The session ends, and the page confirms what was deleted.
+* **Delete (immediate)** (QA B2 on #82):
+  1. The student is offered the export first. They re-enter the password and
+     type `DELETE`. The route is rate-limited like sign-in, and wrong
+     passwords count toward the limit.
+  2. **Sends:**
+     * Queued, paused and scheduled sends are cancelled with the account by
+       the cascade, and the worker re-checks at claim.
+     * A send already `sending` (claimed in the last few seconds) is allowed
+       to finish. Deletion waits up to 30 seconds for it. If it is still
+       `sending`, deletion goes ahead and the confirmation says "one email
+       may already have been delivered".
+  3. **Google access:**
+     * Google's token revoke endpoint is called for each connected account,
+       best effort, with a 5-second timeout. It never blocks the deletion.
+     * This removes `gmail.send`, and `gmail.readonly` if reply tracking
+       was on.
+  4. The cascade deletes everything else, and the session ends.
+  5. **The confirmation page** says what was deleted, and for each account
+     whether Google access was revoked. If not, it links to Google's
+     third-party permissions page so the student can remove it.
+  6. Tests cover every network call, mocked: revoke success, failure and
+     timeout.
 
 ## Five priorities
 
@@ -97,7 +143,8 @@ decisions from 2026-12-19 are in ADR-033.
   * Everything is scoped to the user.
   * Activity comes from an allowlist and carries no metadata.
   * Notifications carry no content.
-  * Delete needs the password, and export is offered first.
+  * Delete needs the password (rate-limited), offers the export first and
+    revokes Google access.
 * **UX:**
   * One home screen with a next action on every card.
   * Errors say what to do.
@@ -105,5 +152,6 @@ decisions from 2026-12-19 are in ADR-033.
 
 ## Process
 
-QA verdicts are also posted on each GitHub PR (Owner decision 2026-12-19).
-QA posts them; Dev never approves its own PR.
+The Owner decided on 2026-12-19 that QA verdicts are also posted on each
+GitHub PR. QA starts once the Owner confirms this to QA directly. Dev never
+approves its own PR.
