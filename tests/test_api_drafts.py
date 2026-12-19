@@ -168,6 +168,7 @@ def test_generate_lint_approve_and_list(client: TestClient, settings: Settings) 
             "flag_count": 0,
             "approved": True,
             "follow_up": False,
+            "response": False,
             "send_status": None,
             "updated_at": listing[0]["updated_at"],
         }

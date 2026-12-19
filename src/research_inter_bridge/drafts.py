@@ -75,6 +75,8 @@ class DraftVersion:
     created_at: str
     #: The send this version follows up (Phase 11d), or None for a first email.
     follow_up_of_send_id: int | None = None
+    #: The classified reply this version answers (Phase 11e).
+    reply_to_reply_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +101,8 @@ class DraftSummary:
     updated_at: str
     #: The current version is a prepared follow-up (Phase 11d).
     follow_up: bool = False
+    #: The current version answers a reply and is not yet approved (Phase 11e).
+    response: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +190,7 @@ def set_sender(
         flags=list(current.flags),
         sender_account_id=account_id,
         follow_up_of_send_id=current.follow_up_of_send_id,
+        reply_to_reply_id=current.reply_to_reply_id,
     )
 
 
@@ -239,6 +244,7 @@ def edit(
         flags=list(current.flags),
         sender_account_id=current.sender_account_id,
         follow_up_of_send_id=current.follow_up_of_send_id,
+        reply_to_reply_id=current.reply_to_reply_id,
     )
 
 
@@ -283,6 +289,7 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
     rows = connection.execute(
         "SELECT d.id, d.target_id, d.updated_at, v.id AS version_id, v.version_no, v.subject, "
         "v.recipient, v.flags_json, v.content_sha256, v.follow_up_of_send_id, "
+        "v.reply_to_reply_id, "
         "(SELECT 1 FROM follow_ups AS f WHERE f.send_id = v.follow_up_of_send_id "
         "AND f.status = 'prepared') AS follow_up_prepared, "
         "(SELECT 1 FROM email_replies AS r JOIN email_sends AS rs ON rs.id = r.send_id "
@@ -328,6 +335,7 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
                 follow_up=row["follow_up_of_send_id"] is not None
                 and bool(row["follow_up_prepared"])
                 and not row["has_reply"],
+                response=row["reply_to_reply_id"] is not None and not approved,
             )
         )
     return tuple(result)
@@ -724,6 +732,7 @@ def _store(
     sender_account_id: int | None = None,
     follow_up_of_send_id: int | None = None,
     own_transaction: bool = True,
+    reply_to_reply_id: int | None = None,
 ) -> Draft:
     stamp = db.utc_now()
     content = content_hash(subject, body, recipient, cv_version_id, sender_account_id)
@@ -750,8 +759,8 @@ def _store(
         connection.execute(
             "INSERT INTO draft_versions (draft_id, user_id, version_no, source, subject, body, "
             "recipient, cv_version_id, sender_account_id, evidence_json, flags_json, "
-            "body_norm_sha256, content_sha256, created_at, follow_up_of_send_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "body_norm_sha256, content_sha256, created_at, follow_up_of_send_id, "
+            "reply_to_reply_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 draft_id,
                 user_id,
@@ -768,6 +777,7 @@ def _store(
                 content,
                 stamp,
                 follow_up_of_send_id,
+                reply_to_reply_id,
             ),
         )
         connection.execute(
@@ -806,6 +816,9 @@ def _row_to_version(row: sqlite3.Row) -> DraftVersion:
         follow_up_of_send_id=None
         if row["follow_up_of_send_id"] is None
         else int(row["follow_up_of_send_id"]),
+        reply_to_reply_id=None
+        if row["reply_to_reply_id"] is None
+        else int(row["reply_to_reply_id"]),
     )
 
 
@@ -885,9 +898,21 @@ def lint_version(
                 connection, user_id=user_id, address=version.recipient
             )
             is not None,
-            follow_up_of=_followed_subject(connection, version.follow_up_of_send_id),
+            follow_up_of=_followed_subject(connection, version.follow_up_of_send_id)
+            or _replied_subject(connection, version.reply_to_reply_id),
         )
     )
+
+
+def _replied_subject(connection: sqlite3.Connection, reply_id: int | None) -> str | None:
+    """The subject of our email that a classified reply answered (for a response)."""
+
+    if reply_id is None:
+        return None
+    row = connection.execute(
+        "SELECT send_id FROM email_replies WHERE id = ?", (reply_id,)
+    ).fetchone()
+    return None if row is None or row[0] is None else _followed_subject(connection, int(row[0]))
 
 
 def _followed_subject(connection: sqlite3.Connection, send_id: int | None) -> str | None:

@@ -27,6 +27,7 @@ from .. import (
     profiles,
     ratelimit,
     recommendations,
+    replies,
     send_timing,
     sendpolicy,
     sends,
@@ -128,7 +129,12 @@ from .schemas import (
     PublicationDetailOut,
     PublicationOut,
     RegisterRequest,
+    ReplyClassRequest,
+    ReplyCountOut,
+    ReplyListOut,
+    ReplyOut,
     ReplyTrackingOut,
+    ResponseDraftOut,
     ResumeAllOut,
     ReviewItemOut,
     ReviewOut,
@@ -249,6 +255,12 @@ SEND_STATUS_CODES: dict[str, int] = {
     "batch_empty": status.HTTP_400_BAD_REQUEST,
     "batch_too_large": status.HTTP_400_BAD_REQUEST,
     "batch_duplicate_item": status.HTTP_400_BAD_REQUEST,
+    "reply_missing": status.HTTP_404_NOT_FOUND,
+    "invalid_reply_class": status.HTTP_400_BAD_REQUEST,
+    "reply_is_bounce": status.HTTP_409_CONFLICT,
+    "reply_not_answerable": status.HTTP_409_CONFLICT,
+    "reply_response_conflict": status.HTTP_409_CONFLICT,
+    "reply_subject_too_long": status.HTTP_409_CONFLICT,
     "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
     "invalid_timezone": status.HTTP_400_BAD_REQUEST,
     "send_limit_day": status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1639,6 +1651,7 @@ def _draft_version_out(
         cv_version_id=version.cv_version_id,
         sender_account_id=version.sender_account_id,
         follow_up_of_send_id=version.follow_up_of_send_id,
+        reply_to_reply_id=version.reply_to_reply_id,
         sender_email=None
         if version.sender_account_id is None or senders is None
         else senders.get(version.sender_account_id),
@@ -1707,6 +1720,7 @@ def list_email_drafts(
                 approved=row.approved,
                 send_status=statuses.get(row.id),  # type: ignore[arg-type]
                 follow_up=row.follow_up,
+                response=row.response,
                 updated_at=row.updated_at,
             )
             for row in rows
@@ -2393,3 +2407,101 @@ def skip_follow_up(
 
     _check_draft_budget(connection, account.user_id)
     followups.skip(connection, user_id=account.user_id, draft_id=draft_id)
+
+
+# --------------------------------------------------------------------------- #
+# replies (Phase 11e, ADR-031)
+# --------------------------------------------------------------------------- #
+
+
+def _reply_out(item: replies.ReplyItem) -> ReplyOut:
+    reply = item.reply
+    return ReplyOut(
+        id=reply.id,
+        draft_id=item.draft_id,
+        professor=item.professor,
+        reply_class=reply.cls,  # type: ignore[arg-type]
+        confidence=reply.confidence,
+        why=list(reply.evidence),
+        bounce_status=reply.bounce_status,
+        return_date=item.return_date,
+        received_at=reply.received_at,
+        reviewed=reply.reviewed,
+        answerable=reply.cls in replies.ANSWERABLE,
+    )
+
+
+def _new_count(items: Sequence[replies.ReplyItem]) -> int:
+    """Unread replies that may need the student: answerable ones and unsure ones (QA n3)."""
+
+    wanted = (*replies.ANSWERABLE, "needs_review")
+    return sum(1 for item in items if not item.reply.reviewed and item.reply.cls in wanted)
+
+
+@router.get("/replies/count", response_model=ReplyCountOut, tags=["replies"])
+def count_replies(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> ReplyCountOut:
+    """For the header badge: one cheap count, fetched once per page."""
+
+    response.headers["Cache-Control"] = "no-store"
+    row = connection.execute(
+        "SELECT COUNT(*) FROM email_replies WHERE user_id = ? AND reviewed = 0 AND class IN "
+        "('positive', 'meeting', 'documents', 'needs_review')",
+        (account.user_id,),
+    ).fetchone()
+    return ReplyCountOut(new_count=int(row[0]))
+
+
+@router.get("/replies", response_model=ReplyListOut, tags=["replies"])
+def list_replies(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> ReplyListOut:
+    """Classified replies with the type and why; never the email text."""
+
+    response.headers["Cache-Control"] = "no-store"
+    items = replies.listing(connection, user_id=account.user_id)
+    return ReplyListOut(
+        replies=[_reply_out(item) for item in items],
+        new_count=_new_count(items),
+    )
+
+
+def _one(connection: sqlite3.Connection, user_id: int, reply_id: int) -> ReplyOut:
+    return _reply_out(replies.item(connection, user_id=user_id, reply_id=reply_id))
+
+
+@router.put("/replies/{reply_id}", response_model=ReplyOut, tags=["replies"])
+def reclassify_reply(
+    reply_id: Annotated[int, Path(ge=1)],
+    payload: ReplyClassRequest,
+    account: CurrentAccount,
+    connection: Connection,
+) -> ReplyOut:
+    """Change the type. Blocks the classifier added for this reply are removed."""
+
+    _check_draft_budget(connection, account.user_id)
+    replies.change_class(
+        connection, user_id=account.user_id, reply_id=reply_id, new_class=payload.reply_class
+    )
+    return _one(connection, account.user_id, reply_id)
+
+
+@router.post("/replies/{reply_id}/reviewed", response_model=ReplyOut, tags=["replies"])
+def mark_reply_reviewed(
+    reply_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> ReplyOut:
+    _check_draft_budget(connection, account.user_id)
+    replies.mark_reviewed(connection, user_id=account.user_id, reply_id=reply_id)
+    return _one(connection, account.user_id, reply_id)
+
+
+@router.post("/replies/{reply_id}/response", response_model=ResponseDraftOut, tags=["replies"])
+def prepare_reply_response(
+    reply_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> ResponseDraftOut:
+    """Prepare a response draft; it needs fresh approval and is never sent automatically."""
+
+    _check_draft_budget(connection, account.user_id)
+    draft = replies.response_draft(connection, user_id=account.user_id, reply_id=reply_id)
+    return ResponseDraftOut(draft_id=draft.id)

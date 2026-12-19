@@ -56,6 +56,7 @@ from . import (
     mime,
     plans,
     profiles,
+    replies,
     reply_check,
     schedule,
     sendpolicy,
@@ -292,6 +293,11 @@ def recheck(connection: sqlite3.Connection, row: sqlite3.Row, *, now: datetime) 
         in_reply_to, thread_id = followups.thread_headers(
             connection, version.follow_up_of_send_id, account.id
         )
+    references: tuple[str, ...] = ()
+    if version.reply_to_reply_id is not None:
+        in_reply_to, references, thread_id = replies.thread_for(
+            connection, version.reply_to_reply_id, account.id
+        )
     raw = mime.build(
         from_name=name,
         from_address=account.email,
@@ -302,6 +308,7 @@ def recheck(connection: sqlite3.Connection, row: sqlite3.Row, *, now: datetime) 
         date=now,
         attachment=attachment,
         in_reply_to=in_reply_to,
+        references=references,
     )
     return Prepared(raw=raw, account_id=account.id, thread_id=thread_id)
 

@@ -253,7 +253,8 @@ def _record(
     cursor = connection.execute(
         "INSERT INTO email_replies (user_id, send_id, account_id, gmail_message_id, "
         "gmail_thread_id, class, confidence, rules_json, evidence_json, bounce_status, "
-        "received_at, created_at, return_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "received_at, created_at, return_date, rfc_message_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (gmail_message_id) DO NOTHING",
         (
             user_id,
@@ -269,6 +270,7 @@ def _record(
             now.isoformat(),
             now.isoformat(),
             _return_iso(result.return_date, now),
+            next(iter(_MESSAGE_ID.findall(message.headers.get("message-id", ""))), None),
         ),
     )
     return (int(cursor.lastrowid or 0), result) if cursor.rowcount else None

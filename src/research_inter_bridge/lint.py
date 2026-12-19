@@ -129,6 +129,10 @@ class LintInput:
     follow_up_of: str | None = None
 
 
+#: A template placeholder the student must replace (Phase 11e).
+_PLACEHOLDER_RE = re.compile(r"\[(?:write|add|choose)[^\]]*\]", re.IGNORECASE)
+
+
 def lint(draft: LintInput) -> tuple[Finding, ...]:
     """All findings, blocking ones first, in a stable order."""
 
@@ -153,6 +157,11 @@ def lint(draft: LintInput) -> tuple[Finding, ...]:
             "This professor has no verified, current email address; the draft cannot be "
             "approved until one is verified on their official page.",
         )
+    if _PLACEHOLDER_RE.search(body):
+        block(
+            "placeholder_left",
+            "Replace the text in square brackets (for example the meeting time) before approving.",
+        )
     if draft.recipient_suppressed:
         block(
             "recipient_suppressed",
@@ -169,7 +178,14 @@ def lint(draft: LintInput) -> tuple[Finding, ...]:
     # --- subject ------------------------------------------------------------
     if subject:
         # A follow-up must keep "Re: <original subject>" so Gmail threads it.
-        is_thread_reply = draft.follow_up_of is not None and subject == f"Re: {draft.follow_up_of}"
+        expected = (
+            None
+            if draft.follow_up_of is None
+            else draft.follow_up_of
+            if draft.follow_up_of.startswith("Re: ")
+            else f"Re: {draft.follow_up_of}"
+        )
+        is_thread_reply = expected is not None and subject == expected
         if _REPLY_RE.match(subject) and not is_thread_reply:
             block("subject_reply_prefix", "Remove 'RE:' or 'FWD:' — this is a first contact.")
         letters = [ch for ch in subject if ch.isalpha()]

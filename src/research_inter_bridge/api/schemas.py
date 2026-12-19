@@ -655,6 +655,8 @@ class DraftVersionOut(BaseModel):
     sender_email: str | None
     #: Set when this version is the follow-up to an earlier send (Phase 11d).
     follow_up_of_send_id: int | None = None
+    #: Set when this version answers a classified reply (Phase 11e).
+    reply_to_reply_id: int | None = None
     evidence: list[DraftEvidenceOut]
     flags: list[str]
     created_at: str
@@ -692,6 +694,8 @@ class DraftSummaryOut(BaseModel):
     approved: bool
     #: The current version is a prepared follow-up awaiting approval (Phase 11d).
     follow_up: bool = False
+    #: The current version is a response to a reply, not yet approved (Phase 11e).
+    response: bool = False
     #: The latest send's status, or None if never sent (Phase 10).
     send_status: (
         Literal["queued", "sending", "sent", "failed", "cancelled", "unknown", "paused"] | None
@@ -905,3 +909,56 @@ class ReviewItemOut(BaseModel):
 
 class ReviewOut(BaseModel):
     items: list[ReviewItemOut]
+
+
+# --------------------------------------------------------------------------- #
+# replies (Phase 11e, ADR-031)
+# --------------------------------------------------------------------------- #
+
+
+ReplyClass = Literal[
+    "positive",
+    "meeting",
+    "documents",
+    "neutral",
+    "rejection",
+    "out_of_office",
+    "bounce",
+    "stop",
+    "needs_review",
+]
+
+
+class ReplyOut(BaseModel):
+    """A classified reply: the type and why, never the message text."""
+
+    id: int
+    draft_id: int | None
+    professor: str
+    reply_class: ReplyClass
+    confidence: float
+    #: Canonical phrases from our rule table that explain the type.
+    why: list[str]
+    bounce_status: str | None
+    return_date: str | None
+    received_at: str
+    reviewed: bool
+    answerable: bool
+
+
+class ReplyListOut(BaseModel):
+    replies: list[ReplyOut]
+    #: Unreviewed positive, meeting and document replies (for the notice).
+    new_count: int
+
+
+class ReplyClassRequest(_StrictModel):
+    reply_class: ReplyClass
+
+
+class ReplyCountOut(BaseModel):
+    new_count: int
+
+
+class ResponseDraftOut(BaseModel):
+    draft_id: int
