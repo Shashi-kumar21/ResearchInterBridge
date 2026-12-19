@@ -309,7 +309,7 @@ def test_h1_correcting_a_stop_does_not_clear_the_record(
     replies.change_class(connection, user_id=user, reply_id=reply_id, new_class="neutral")
 
     health = send_health.measure(connection, user_id=user, now=NOW)
-    assert "reply_unclear" in health.reasons and health.unclear_recent == 1
+    assert "recent_stop_corrected" in health.reasons and "recent_stop" not in health.reasons
     assert _promote(connection, user, tmp_path) == "free"
 
 
@@ -394,6 +394,33 @@ def test_d1_a_recent_stop_takes_it_back(
     _reply(connection, user, ids[0], "stop", when=NOW - timedelta(days=1))
 
     assert _promote(connection, user, tmp_path) == "free"
+
+
+def test_d1_relabelling_a_stop_does_not_avoid_demotion(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    """QA D1 on #81: the student corrects the stop before the next queue."""
+
+    ids = _promoted(connection, user, tmp_path)
+    _reply(connection, user, ids[0], "stop", when=NOW - timedelta(days=1))
+    reply_id = int(connection.execute("SELECT MAX(id) FROM email_replies").fetchone()[0])
+    replies.change_class(connection, user_id=user, reply_id=reply_id, new_class="neutral")
+
+    assert _promote(connection, user, tmp_path) == "free"
+    audit = connection.execute(
+        "SELECT metadata_json FROM audit_events WHERE action = 'plan.demoted'"
+    ).fetchone()
+    assert "recent_stop_corrected" in audit[0]
+
+
+def test_d1_an_unsure_reply_without_a_stop_does_not_demote(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _promoted(connection, user, tmp_path)
+    _reply(connection, user, ids[0], "needs_review", when=NOW - timedelta(days=1))
+
+    assert "reply_unclear" in send_health.measure(connection, user_id=user, now=NOW).reasons
+    assert _promote(connection, user, tmp_path) == "established"
 
 
 def test_d1_no_automatic_re_promotion_after_a_demotion(

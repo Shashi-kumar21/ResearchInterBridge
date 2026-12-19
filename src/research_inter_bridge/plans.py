@@ -113,7 +113,7 @@ def _maybe_promote(connection: sqlite3.Connection, user_id: int, now: datetime) 
 
 
 #: Signals that take an automatic promotion back (Owner decision, ADR-032).
-DEMOTE_ON = ("bounce_rate", "recent_stop")
+DEMOTE_ON = ("bounce_rate", "recent_stop", "recent_stop_corrected")
 
 
 def _maybe_demote(connection: sqlite3.Connection, user_id: int, now: datetime) -> None:

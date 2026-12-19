@@ -23,8 +23,9 @@ cannot be missed; so are sends older than the 12-month reply retention, whose
 bounces may have been swept (QA H3 on #80).
 
 A stop counts as the classifier first saw it (``original_class``). A stop the
-student corrected, or a reply the classifier was unsure of, is "unclear" and
-blocks promotion for the stop window (QA H1 on #80).
+student corrected is ``recent_stop_corrected``: it blocks promotion and takes
+an automatic one back, like a stop (QA D1 on #81). A reply the classifier was
+unsure of, with no stop, is ``reply_unclear``: it blocks promotion only.
 """
 
 from __future__ import annotations
@@ -123,16 +124,18 @@ def measure(
             ).fetchone()[0]
         )
     # Stops as the classifier first saw them: a correction by the student does
-    # not clear their record. A corrected stop, or an unsure reply, is unclear.
+    # not clear their record (QA H1 on #80, D1 on #81). A stop the student
+    # relabelled is its own reason; an unsure reply with no stop is unclear.
     recent = connection.execute(
         "SELECT "
         "SUM(class = 'stop'), "
-        "SUM(class <> 'stop' AND (COALESCE(original_class, class) IN ('stop', 'needs_review') "
-        "OR class = 'needs_review')) "
+        "SUM(class <> 'stop' AND original_class = 'stop'), "
+        "SUM(class <> 'stop' AND COALESCE(original_class, class) <> 'stop' "
+        "AND (COALESCE(original_class, class) = 'needs_review' OR class = 'needs_review')) "
         "FROM email_replies WHERE user_id = ? AND received_at >= ?",
         (user_id, (now - STOP_WINDOW).isoformat()),
     ).fetchone()
-    stops, unclear = int(recent[0] or 0), int(recent[1] or 0)
+    stops, corrected, unclear = (int(value or 0) for value in recent)
 
     if len(ids) < MIN_SENT and "too_few_sent" not in reasons:
         reasons.append("too_few_sent")
@@ -142,6 +145,8 @@ def measure(
         reasons.append("bounce_rate")
     if stops:
         reasons.append("recent_stop")
+    if corrected:
+        reasons.append("recent_stop_corrected")
     if unclear:
         reasons.append("reply_unclear")
     return _health(sent, first, ids, hard, stops, unclear, uncovered, reasons)

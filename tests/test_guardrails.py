@@ -416,6 +416,46 @@ def test_the_plan_cap_is_enforced_again_at_claim(
     assert datetime.fromisoformat(row["send_after"]) == datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
 
 
+def test_e1_after_a_demotion_queued_sends_are_held_at_the_free_cap(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """QA e1 on #81: sends queued on 'established' obey the free cap once demoted."""
+
+    from research_inter_bridge.config import Settings
+
+    config = Settings(database_path=tmp_path / "app.db", data_directory=tmp_path / "d")  # type: ignore[call-arg]
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    user, _, send = queued(connection, tmp_path, now)
+    other = email_accounts.save_account(
+        connection,
+        VAULT,
+        user_id=user,
+        google_sub="sub-3",
+        email="asha.x@gmail.com",
+        display_name="Asha Rao",
+        refresh_token="1//r3",
+        scopes=("https://www.googleapis.com/auth/gmail.send",),
+    )
+    history(
+        connection,
+        send,
+        user=user,
+        claimed=[now - timedelta(minutes=5 * n) for n in range(1, 21)],
+        account=other.id,
+    )
+    # What a demotion leaves behind: free, source auto.
+    connection.execute(
+        "INSERT INTO user_plans (user_id, plan, source, since) VALUES (?, 'free', 'auto', ?)",
+        (user, now.isoformat()),
+    )
+
+    assert send_worker.claim(connection, send.id, now=now + LATER, settings=config) is None
+    row = connection.execute(
+        "SELECT hold_reason FROM email_sends WHERE id = ?", (send.id,)
+    ).fetchone()
+    assert row[0] == "plan_daily_cap"
+
+
 def test_the_global_cap_is_enforced_again_at_claim(
     connection: sqlite3.Connection, tmp_path: Path
 ) -> None:

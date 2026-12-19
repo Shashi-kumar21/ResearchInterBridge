@@ -1287,7 +1287,8 @@ The plan and slices are in `docs/plan-phase-11.md`.
 * **Owner decisions (2026-12-19):**
   * **Demotion (QA d1): yes, automatic promotions only.** While the flag is
     on, the queue path checks an automatically promoted student first. On
-    `bounce_rate` or `recent_stop` they go back to `free`, audited as
+    `bounce_rate`, `recent_stop` or `recent_stop_corrected` (a stop the
+    student relabelled, QA D1 on #81) they go back to `free`, audited as
     `plan.demoted` with counts and reasons only.
     * Owner grants are never touched.
     * Missing or stale signals alone do not demote.
