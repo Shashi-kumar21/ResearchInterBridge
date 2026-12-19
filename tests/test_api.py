@@ -568,6 +568,7 @@ def test_export_returns_the_account_structure_without_secrets(client: TestClient
         "suppressed_addresses",
         "email_replies",
         "follow_ups",
+        "notifications",
     }
     assert body["account"]["email"] == EMAIL
     assert body["profile"] is None
@@ -591,7 +592,9 @@ def test_delete_requires_the_password_and_keeps_the_account_on_failure(
 ) -> None:
     assert register(client).status_code == 201
 
-    response = client.request("DELETE", "/api/auth/account", json={"password": "definitely not it"})
+    response = client.request(
+        "DELETE", "/api/auth/account", json={"password": "definitely not it", "confirm": "DELETE"}
+    )
 
     assert response.status_code == 403
     assert error_code(response) == "wrong_password"
@@ -604,10 +607,12 @@ def test_delete_removes_the_account_and_every_session(
     assert register(client).status_code == 201
     token = client.cookies.get("rib_session")
 
-    response = client.request("DELETE", "/api/auth/account", json={"password": PASSWORD})
+    response = client.request(
+        "DELETE", "/api/auth/account", json={"password": PASSWORD, "confirm": "DELETE"}
+    )
 
-    assert response.status_code == 204
-    assert response.text == ""
+    assert response.status_code == 200
+    assert response.json()["accounts"] == []
     assert "Max-Age=0" in response.headers["set-cookie"]
     assert client.get("/api/auth/me").status_code == 401
     assert client.get("/api/auth/me", headers={"Cookie": f"rib_session={token}"}).status_code == 401
@@ -724,7 +729,7 @@ def test_the_account_lockout_response_carries_retry_after(client: TestClient) ->
     [
         ("POST", "/api/consents", {"kind": "gmail_access"}),
         ("POST", "/api/auth/logout", None),
-        ("DELETE", "/api/auth/account", {"password": PASSWORD}),
+        ("DELETE", "/api/auth/account", {"password": PASSWORD, "confirm": "DELETE"}),
     ],
 )
 def test_the_origin_guard_covers_every_state_changing_route(
@@ -777,7 +782,9 @@ def test_a_failed_document_purge_keeps_the_account_and_can_be_retried(
 
     monkeypatch.setattr(Path, "unlink", locked_unlink)
 
-    refused = client.request("DELETE", "/api/auth/account", json={"password": PASSWORD})
+    refused = client.request(
+        "DELETE", "/api/auth/account", json={"password": PASSWORD, "confirm": "DELETE"}
+    )
 
     assert refused.status_code == 409
     assert error_code(refused) == "deletion_incomplete"
@@ -789,9 +796,11 @@ def test_a_failed_document_purge_keeps_the_account_and_can_be_retried(
         assert connection.execute("SELECT COUNT(*) FROM student_documents").fetchone()[0] == 1
 
     monkeypatch.undo()
-    retried = client.request("DELETE", "/api/auth/account", json={"password": PASSWORD})
+    retried = client.request(
+        "DELETE", "/api/auth/account", json={"password": PASSWORD, "confirm": "DELETE"}
+    )
 
-    assert retried.status_code == 204
+    assert retried.status_code == 200
     assert not document_path.exists()
     assert client.get("/api/auth/me").status_code == 401
 

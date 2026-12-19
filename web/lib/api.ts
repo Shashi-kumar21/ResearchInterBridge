@@ -215,6 +215,28 @@ export function loginAccount(input: LoginInput): Promise<SessionResponse> {
   });
 }
 
+/** Everything stored about the student, as JSON (no password hash, no tokens). */
+export function exportAccount(): Promise<Record<string, unknown>> {
+  return request("/api/auth/export");
+}
+
+export interface AccountRevoke {
+  readonly email: string;
+  readonly result: "revoked" | "failed" | "timeout" | "not_attempted";
+}
+
+export interface DeletionResult {
+  readonly accounts: readonly AccountRevoke[];
+  readonly send_in_flight: boolean;
+  readonly cancelled_sends: number;
+  readonly google_permissions_url: string;
+}
+
+/** Delete the account at once; the student re-enters the password and types DELETE. */
+export function deleteAccount(password: string): Promise<DeletionResult> {
+  return request("/api/auth/account", { method: "DELETE", body: { password, confirm: "DELETE" } });
+}
+
 export function signOut(): Promise<void> {
   return request<void>("/api/auth/logout", { method: "POST" });
 }
@@ -1315,9 +1337,101 @@ export function changeReplyClass(replyId: number, replyClass: ReplyClass): Promi
   return request<ReplyItem>(`/api/replies/${replyId}`, { method: "PUT", body: { reply_class: replyClass } });
 }
 
-/** Unread replies that may need the student (header badge). */
-export function countNewReplies(): Promise<{ readonly new_count: number }> {
-  return request<{ readonly new_count: number }>("/api/replies/count");
+export interface DashboardDeadline {
+  readonly program_id: number;
+  readonly name: string;
+  readonly closing_date: string;
+  readonly status: string;
+  readonly official_url: string | null;
+  readonly last_checked_at: string | null;
+}
+
+/** Counts of stored rows for every workflow (Phase 12b); nothing is estimated. */
+export interface DashboardData {
+  /** False for a new student who has not saved a profile yet. */
+  readonly has_profile: boolean;
+  readonly profile_percent: number;
+  readonly profile_missing: readonly string[];
+  readonly facts: Readonly<Record<string, number>>;
+  readonly documents: Readonly<Record<string, number>>;
+  readonly cv_versions: number;
+  readonly cv_approved: number;
+  readonly cv_suggestions_pending: number;
+  readonly shortlist: Readonly<Record<string, number>>;
+  readonly deadlines: readonly DashboardDeadline[];
+  readonly drafts: Readonly<Record<string, number>>;
+  readonly sends: Readonly<Record<string, number>>;
+  readonly replies: Readonly<Record<string, number>>;
+  readonly follow_ups_pending: number;
+  readonly accounts: Readonly<Record<string, number>>;
+  readonly plan: string;
+  readonly daily_cap: number;
+  readonly health_reasons: readonly string[];
+  readonly notifications_unread: number;
+}
+
+export function getDashboard(): Promise<DashboardData> {
+  return request<DashboardData>("/api/dashboard");
+}
+
+export type NotificationKind =
+  | "reply_answerable"
+  | "reply_needs_review"
+  | "follow_up_ready"
+  | "send_failed"
+  | "send_bounced"
+  | "send_unknown"
+  | "send_cancelled"
+  | "account_needs_reauth"
+  | "reply_tracking_lost"
+  | "plan_changed";
+
+/** What happened and what it points at; never content (ADR-033). */
+export interface NotificationItem {
+  readonly id: number;
+  readonly kind: NotificationKind;
+  readonly target_type: string;
+  readonly target_id: number | null;
+  readonly created_at: string;
+  readonly read_at: string | null;
+  readonly available: boolean;
+  /** For a send target, its draft, so the link opens it. */
+  readonly draft_id?: number | null;
+}
+
+/** One event about the student; never metadata (ADR-033). */
+export interface ActivityEvent {
+  readonly id: number;
+  readonly action: string;
+  readonly outcome: string;
+  readonly occurred_at: string;
+  readonly target_type: string | null;
+  readonly target_id: string | null;
+}
+
+export function listActivity(
+  before?: number,
+): Promise<{ readonly events: readonly ActivityEvent[]; readonly next_before: number | null }> {
+  return request(before ? `/api/activity?before=${before}` : "/api/activity");
+}
+
+export function listNotifications(): Promise<{
+  readonly notifications: readonly NotificationItem[];
+  readonly unread: number;
+}> {
+  return request("/api/notifications");
+}
+
+export function countNotifications(): Promise<{ readonly unread: number }> {
+  return request<{ readonly unread: number }>("/api/notifications/count");
+}
+
+export function readNotification(id: number): Promise<void> {
+  return request<void>(`/api/notifications/${id}/read`, { method: "POST" });
+}
+
+export function readAllNotifications(): Promise<{ readonly unread: number }> {
+  return request<{ readonly unread: number }>("/api/notifications/read-all", { method: "POST" });
 }
 
 export function markReplyReviewed(replyId: number): Promise<ReplyItem> {

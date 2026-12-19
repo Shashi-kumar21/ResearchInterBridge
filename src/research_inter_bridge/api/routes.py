@@ -11,10 +11,13 @@ from fastapi import APIRouter, File, Form, Path, Query, Request, Response, Uploa
 from fastapi.responses import RedirectResponse
 
 from .. import (
+    account_deletion,
+    activity,
     auth,
     batch,
     consent,
     cv_suggestions,
+    dashboard,
     discovery,
     documents,
     email_accounts,
@@ -22,6 +25,7 @@ from .. import (
     followups,
     gmail_oauth,
     matching,
+    notifications,
     parsing,
     plans,
     profiles,
@@ -59,6 +63,9 @@ from .deps import (
 )
 from .schemas import (
     AccountOut,
+    AccountRevokeOut,
+    ActivityEventOut,
+    ActivityOut,
     BatchApproveRequest,
     BatchGenerateRequest,
     BatchItemOut,
@@ -81,7 +88,10 @@ from .schemas import (
     CvSuggestionOut,
     CvVersionListOut,
     CvVersionOut,
+    DashboardOut,
+    DeadlineOut,
     DeleteAccountRequest,
+    DeletionOut,
     DepartmentListOut,
     DepartmentOut,
     DocumentListOut,
@@ -119,6 +129,9 @@ from .schemas import (
     LoginRequest,
     MatchOut,
     MeOut,
+    NotificationCountOut,
+    NotificationListOut,
+    NotificationOut,
     OAuthStartOut,
     ParseOut,
     ProfileOut,
@@ -262,6 +275,7 @@ SEND_STATUS_CODES: dict[str, int] = {
     "reply_is_bounce": status.HTTP_409_CONFLICT,
     "reply_not_answerable": status.HTTP_409_CONFLICT,
     "reply_response_conflict": status.HTTP_409_CONFLICT,
+    "notification_missing": status.HTTP_404_NOT_FOUND,
     "reply_subject_too_long": status.HTTP_409_CONFLICT,
     "send_schedule_invalid": status.HTTP_400_BAD_REQUEST,
     "invalid_timezone": status.HTTP_400_BAD_REQUEST,
@@ -741,44 +755,42 @@ def export_data(
     return auth.export_account_data(connection, account.user_id)
 
 
-@router.delete(
-    "/auth/account",
-    status_code=status.HTTP_204_NO_CONTENT,
-    response_model=None,
-    tags=["auth"],
-)
+@router.delete("/auth/account", response_model=DeletionOut, tags=["auth"])
 def delete_account(
     payload: DeleteAccountRequest,
     account: CurrentAccount,
     connection: Connection,
     settings: SettingsDep,
     response: Response,
-) -> None:
-    """Delete the account and its data, after re-checking the password.
+) -> DeletionOut:
+    """Delete the account and its data at once, after re-checking the password.
 
     The password is required again because a stolen session must not be enough
-    to destroy a student's work. Deletion removes profile rows, stored documents
-    (files included), facts, consents and every session, then clears the cookie.
+    to destroy a student's work; tries are rate-limited. Queued sends are
+    cancelled, a send in flight gets a bounded wait, and every Gmail account is
+    revoked at Google concurrently with a capped total; the result says, per
+    account, whether access was removed (Phase 12d).
     """
 
-    def revoke_gmail(conn: sqlite3.Connection, user_id: int) -> None:
-        # Revoke at Google first; rows are deleted even if Google is unreachable.
-        if settings.gmail_enabled:
-            email_accounts.revoke_all(
-                conn,
-                email_accounts.vault_from_settings(settings),
-                user_id=user_id,
-                revoke=gmail_oauth.revoke,
-            )
-
-    auth.delete_account(
+    ratelimit.check(
+        connection, rule=ratelimit.DELETE_RULE, client=ratelimit.user_subject(account.user_id)
+    )
+    outcome = account_deletion.delete(
         connection,
+        settings,
         user_id=account.user_id,
         password=payload.password,
         data_directory=settings.data_directory,
-        before_delete=revoke_gmail,
+        revoke=gmail_oauth.revoke,
     )
     clear_session_cookie(response, settings)
+    response.headers["Cache-Control"] = "no-store"
+    return DeletionOut(
+        accounts=[AccountRevokeOut(email=a.email, result=a.result) for a in outcome.accounts],
+        send_in_flight=outcome.send_in_flight,
+        cancelled_sends=outcome.cancelled_sends,
+        google_permissions_url=account_deletion.GOOGLE_PERMISSIONS_URL,
+    )
 
 
 @router.get("/consents", response_model=ConsentListOut, tags=["consent"])
@@ -2438,6 +2450,112 @@ def _new_count(items: Sequence[replies.ReplyItem]) -> int:
 
     wanted = (*replies.ANSWERABLE, "needs_review")
     return sum(1 for item in items if not item.reply.reviewed and item.reply.cls in wanted)
+
+
+@router.get("/activity", response_model=ActivityOut, tags=["dashboard"])
+def list_activity(
+    account: CurrentAccount,
+    connection: Connection,
+    response: Response,
+    before: Annotated[int | None, Query(ge=1)] = None,
+) -> ActivityOut:
+    """The student's own events from an allowlist, newest first, 50 a page."""
+
+    response.headers["Cache-Control"] = "no-store"
+    events, following = activity.page(connection, user_id=account.user_id, before=before)
+    return ActivityOut(events=[ActivityEventOut(**vars(e)) for e in events], next_before=following)
+
+
+@router.get("/dashboard", response_model=DashboardOut, tags=["dashboard"])
+def get_dashboard(
+    account: CurrentAccount, connection: Connection, settings: SettingsDep, response: Response
+) -> DashboardOut:
+    """Every workflow's state in one read; counts only, never promotes a plan."""
+
+    response.headers["Cache-Control"] = "no-store"
+    home = dashboard.build(connection, settings, user_id=account.user_id)
+    return DashboardOut(
+        has_profile=home.has_profile,
+        profile_percent=home.profile_percent,
+        profile_missing=list(home.profile_missing),
+        facts=home.facts,
+        documents=home.documents,
+        cv_versions=home.cv_versions,
+        cv_approved=home.cv_approved,
+        cv_suggestions_pending=home.cv_suggestions_pending,
+        shortlist=home.shortlist,
+        deadlines=[DeadlineOut(**vars(d)) for d in home.deadlines],
+        drafts=home.drafts,
+        sends=home.sends,
+        replies=home.replies,
+        follow_ups_pending=home.follow_ups_pending,
+        accounts=home.accounts,
+        plan=home.plan,
+        daily_cap=home.daily_cap,
+        health_reasons=list(home.health_reasons),
+        notifications_unread=home.notifications_unread,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# notifications (Phase 12a, ADR-033)
+# --------------------------------------------------------------------------- #
+
+
+@router.get("/notifications", response_model=NotificationListOut, tags=["notifications"])
+def list_notifications(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> NotificationListOut:
+    """The newest notifications, in-app only. No content: kinds and targets."""
+
+    response.headers["Cache-Control"] = "no-store"
+    items = notifications.listing(connection, user_id=account.user_id)
+    return NotificationListOut(
+        notifications=[
+            NotificationOut(
+                id=n.id,
+                kind=n.kind,
+                target_type=n.target_type,
+                target_id=n.target_id,
+                created_at=n.created_at,
+                read_at=n.read_at,
+                available=n.available,
+                draft_id=n.draft_id,
+            )
+            for n in items
+        ],
+        unread=notifications.unread_count(connection, user_id=account.user_id),
+    )
+
+
+@router.get("/notifications/count", response_model=NotificationCountOut, tags=["notifications"])
+def count_notifications(
+    account: CurrentAccount, connection: Connection, response: Response
+) -> NotificationCountOut:
+    response.headers["Cache-Control"] = "no-store"
+    return NotificationCountOut(
+        unread=notifications.unread_count(connection, user_id=account.user_id)
+    )
+
+
+@router.post(
+    "/notifications/{notification_id}/read",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+    tags=["notifications"],
+)
+def read_notification(
+    notification_id: Annotated[int, Path(ge=1)], account: CurrentAccount, connection: Connection
+) -> None:
+    _check_draft_budget(connection, account.user_id)
+    notifications.mark_read(connection, user_id=account.user_id, notification_id=notification_id)
+
+
+@router.post("/notifications/read-all", response_model=NotificationCountOut, tags=["notifications"])
+def read_all_notifications(account: CurrentAccount, connection: Connection) -> NotificationCountOut:
+    _check_draft_budget(connection, account.user_id)
+    notifications.mark_all_read(connection, user_id=account.user_id)
+    return NotificationCountOut(unread=0)
 
 
 @router.get("/sending/health", response_model=SendingHealthOut, tags=["sends"])

@@ -54,6 +54,7 @@ from . import (
     gmail_send,
     lint,
     mime,
+    notifications,
     plans,
     profiles,
     replies,
@@ -112,6 +113,7 @@ def recover_stale(connection: sqlite3.Connection, *, now: datetime | None = None
                 (_iso(moment), int(row["id"])),
             )
             _audit(connection, int(row["user_id"]), int(row["id"]), "email.send_unknown", {})
+            _notify_send(connection, int(row["user_id"]), int(row["id"]), "unknown")
     if rows:
         logger.warning("recovered %s interrupted sends as unknown", len(rows))
     return len(rows)
@@ -419,11 +421,11 @@ def _finish(
     connection: sqlite3.Connection, row: sqlite3.Row, status: str, code: str, moment: datetime
 ) -> str:
     with db.transaction(connection):
-        connection.execute(
+        changed = connection.execute(
             "UPDATE email_sends SET status = ?, error_code = ?, updated_at = ? "
             "WHERE id = ? AND status = 'sending'",
             (status, code, _iso(moment), int(row["id"])),
-        )
+        ).rowcount
         _audit(
             connection,
             int(row["user_id"]),
@@ -431,7 +433,31 @@ def _finish(
             f"email.send_{status}",
             {"draft_id": int(row["draft_id"]), "error_code": code},
         )
+        if changed:
+            # The row is gone when the account was deleted mid-send (Phase 12d):
+            # there is no one left to notify.
+            _notify_send(connection, int(row["user_id"]), int(row["id"]), status, code)
     return status
+
+
+#: Cancels the student caused themselves: no notification (QA m1 on #83).
+STUDENT_CAUSED = ("draft_changed", "approval_withdrawn", "follow_up_skipped", "undone")
+
+
+def _notify_send(
+    connection: sqlite3.Connection, user_id: int, send_id: int, status: str, code: str = ""
+) -> None:
+    """A failed, unknown or system-cancelled outcome is news for the student."""
+
+    if status in ("failed", "unknown") or (status == "cancelled" and code not in STUDENT_CAUSED):
+        notifications.add(
+            connection,
+            user_id=user_id,
+            kind=f"send_{status}",
+            target_type="email_send",
+            target_id=send_id,
+            event_key=f"send:{send_id}",
+        )
 
 
 def _audit(
@@ -493,6 +519,7 @@ async def run_forever(settings: Settings, stop: asyncio.Event) -> None:
                 followups.prepare_due(connection, settings)
             if sweep:
                 reply_check.sweep(connection)
+                notifications.sweep(connection)
             run_once(connection, settings)
 
     polls = 0

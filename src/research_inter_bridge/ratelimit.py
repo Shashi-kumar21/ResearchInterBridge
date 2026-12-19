@@ -64,6 +64,9 @@ REGISTER_RULE = RateLimitRule(name="auth.register", limit=30, window_seconds=360
 #: A human mistypes a password a handful of times per hour; 120 attempts per 15
 #: minutes leaves room for that while still bounding scrypt work per address.
 LOGIN_RULE = RateLimitRule(name="auth.login", limit=120, window_seconds=900)
+#: Deleting an account re-checks the password: few tries, so a stolen session
+#: cannot guess it (Phase 12d).
+DELETE_RULE = RateLimitRule(name="auth.delete", limit=5, window_seconds=900)
 
 
 #: Matching scores up to ``recommendations.MAX_CANDIDATES`` records per call,
