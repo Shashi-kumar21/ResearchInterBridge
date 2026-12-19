@@ -309,7 +309,7 @@ def test_h1_correcting_a_stop_does_not_clear_the_record(
     replies.change_class(connection, user_id=user, reply_id=reply_id, new_class="neutral")
 
     health = send_health.measure(connection, user_id=user, now=NOW)
-    assert "reply_unclear" in health.reasons and health.unclear_recent == 1
+    assert "recent_stop_corrected" in health.reasons and "recent_stop" not in health.reasons
     assert _promote(connection, user, tmp_path) == "free"
 
 
@@ -365,6 +365,102 @@ def test_q1_promotion_stops_early_for_new_students(
     connection.set_trace_callback(None)
 
     assert set(health.reasons) == {"too_new", "too_few_sent"} and len(statements) == 1
+
+
+def _promoted(connection: sqlite3.Connection, user: int, tmp_path: Path) -> list[int]:
+    ids = _sent(connection, user, 25, OLD)
+    assert _promote(connection, user, tmp_path) == "established"
+    return ids
+
+
+def test_d1_bounces_take_an_automatic_promotion_back_and_it_is_audited(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _promoted(connection, user, tmp_path)
+    for send_id in ids[:5]:  # 5/25 = 20%
+        _reply(connection, user, send_id, "bounce", when=OLD, status="5.1.1")
+
+    assert _promote(connection, user, tmp_path) == "free"
+    audit = connection.execute(
+        "SELECT actor, metadata_json FROM audit_events WHERE action = 'plan.demoted'"
+    ).fetchone()
+    assert audit[0] == "system" and "bounce_rate" in audit[1] and "@" not in audit[1]
+
+
+def test_d1_a_recent_stop_takes_it_back(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _promoted(connection, user, tmp_path)
+    _reply(connection, user, ids[0], "stop", when=NOW - timedelta(days=1))
+
+    assert _promote(connection, user, tmp_path) == "free"
+
+
+def test_d1_relabelling_a_stop_does_not_avoid_demotion(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    """QA D1 on #81: the student corrects the stop before the next queue."""
+
+    ids = _promoted(connection, user, tmp_path)
+    _reply(connection, user, ids[0], "stop", when=NOW - timedelta(days=1))
+    reply_id = int(connection.execute("SELECT MAX(id) FROM email_replies").fetchone()[0])
+    replies.change_class(connection, user_id=user, reply_id=reply_id, new_class="neutral")
+
+    assert _promote(connection, user, tmp_path) == "free"
+    audit = connection.execute(
+        "SELECT metadata_json FROM audit_events WHERE action = 'plan.demoted'"
+    ).fetchone()
+    assert "recent_stop_corrected" in audit[0]
+
+
+def test_d1_an_unsure_reply_without_a_stop_does_not_demote(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _promoted(connection, user, tmp_path)
+    _reply(connection, user, ids[0], "needs_review", when=NOW - timedelta(days=1))
+
+    assert "reply_unclear" in send_health.measure(connection, user_id=user, now=NOW).reasons
+    assert _promote(connection, user, tmp_path) == "established"
+
+
+def test_d1_no_automatic_re_promotion_after_a_demotion(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _promoted(connection, user, tmp_path)
+    _reply(connection, user, ids[0], "stop", when=NOW - timedelta(days=1))
+    assert _promote(connection, user, tmp_path) == "free"
+
+    connection.execute("DELETE FROM email_replies")  # healthy again
+    assert _promote(connection, user, tmp_path) == "free"  # only the Owner can grant it back
+    plans.grant(connection, user_id=user, plan="established", actor="cli")
+    assert _promote(connection, user, tmp_path) == "established"
+
+
+def test_d1_owner_grants_and_missing_signals_are_never_demoted(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _sent(connection, user, 25, OLD)
+    plans.grant(connection, user_id=user, plan="established", actor="cli")
+    for send_id in ids[:10]:
+        _reply(connection, user, send_id, "bounce", when=OLD, status="5.1.1")
+    assert _promote(connection, user, tmp_path) == "established"  # Owner grant untouched
+
+
+def test_d1_a_stale_check_alone_does_not_demote(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    _promoted(connection, user, tmp_path)
+    connection.execute("UPDATE connected_email_accounts SET needs_reauth = 1")
+    assert _promote(connection, user, tmp_path) == "established"
+
+
+def test_d1_nothing_changes_while_the_flag_is_off(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _promoted(connection, user, tmp_path)
+    _reply(connection, user, ids[0], "stop", when=NOW - timedelta(days=1))
+    limits = plans.limits_for(connection, settings(tmp_path), user_id=user, promote=True)
+    assert limits.plan == "established"
 
 
 def test_plans_are_deleted_with_the_account(connection: sqlite3.Connection, user: int) -> None:
