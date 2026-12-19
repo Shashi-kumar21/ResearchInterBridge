@@ -80,7 +80,7 @@ def grant(connection: sqlite3.Connection, *, user_id: int, plan: str, actor: str
 def _maybe_promote(connection: sqlite3.Connection, user_id: int, now: datetime) -> None:
     if plan_of(connection, user_id) != "free":
         return
-    health = send_health.measure(connection, user_id=user_id, now=now)
+    health = send_health.measure(connection, user_id=user_id, now=now, stop_early=True)
     if not health.eligible:
         return
     with db.transaction(connection):

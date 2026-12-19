@@ -1273,7 +1273,20 @@ The plan and slices are in `docs/plan-phase-11.md`.
     healthy. Those students stay on `free` unless the Owner grants a plan.
   * Complaints are not visible through the Gmail API. They are shown as
     unknown, never as zero.
+  * The record can't be edited by the student (QA H1–H3 on #80):
+    * stops count as the classifier first saw them (`original_class`);
+    * a stop the student corrected, or any unsure reply, in the last 30 days
+      is "unclear" and blocks promotion;
+    * what a send was is stored on the send (`email_sends.kind`), so draft
+      edits never change the count;
+    * the window only includes sends inside the 12-month reply retention, so
+      the sweep can't erase bounces.
 * **Consequences:**
   * Promotion only happens for students who opted into `gmail.readonly`.
   * The thresholds are constants in `send_health.py`, reviewed by QA.
+* **Open for the Owner (QA d1):** promotion is one-way today.
+  * Proposed: while the flag is on, the same check demotes an
+    *auto*-promoted student back to `free` (audited) when it finds
+    `bounce_rate` or `recent_stop`. Owner grants are never touched.
+  * Not built until the Owner decides.
 

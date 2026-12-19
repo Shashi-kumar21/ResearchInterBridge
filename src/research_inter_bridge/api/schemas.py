@@ -966,6 +966,7 @@ class SendingHealthOut(BaseModel):
     hard_bounces: int
     hard_bounce_rate: float | None
     stops_recent: int
+    unclear_recent: int
     complaints: int | None = None
     complaints_note: str = "Spam complaints are not visible through the Gmail API."
     uncovered: int

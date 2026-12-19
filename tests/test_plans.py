@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from research_inter_bridge import cli, db, plans, send_health
+from research_inter_bridge import cli, db, plans, replies, reply_check, send_health
 from research_inter_bridge.auth import export_account_data, register
 from research_inter_bridge.config import Settings
 from research_inter_bridge.errors import ConfigError, SendError
@@ -122,9 +122,20 @@ def _sent(
         )
         connection.execute(
             "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, message_id, "
-            "status, send_after, created_at, updated_at, claimed_at, sender_account_id) "
-            "VALUES (?, ?, 1, 'h', ?, 'sent', ?, ?, ?, ?, ?)",
-            (user, draft_id, f"<m{draft_id}@x>", at, at, at, at, account),
+            "status, send_after, created_at, updated_at, claimed_at, sender_account_id, "
+            "follow_up_of_send_id, kind) VALUES (?, ?, 1, 'h', ?, 'sent', ?, ?, ?, ?, ?, ?, ?)",
+            (
+                user,
+                draft_id,
+                f"<m{draft_id}@x>",
+                at,
+                at,
+                at,
+                at,
+                account,
+                follow_up_of,
+                "follow_up" if follow_up_of else "response" if reply_to else "first",
+            ),
         )
         ids.append(int(connection.execute("SELECT last_insert_rowid()").fetchone()[0]))
     return ids
@@ -140,9 +151,10 @@ def _reply(
     status: str | None = None,
 ) -> None:
     connection.execute(
-        "INSERT INTO email_replies (user_id, send_id, gmail_message_id, class, confidence, "
-        "bounce_status, received_at, created_at) VALUES (?, ?, ?, ?, 1.0, ?, ?, 'x')",
-        (user, send_id, f"r{send_id}{cls}", cls, status, when.isoformat()),
+        "INSERT INTO email_replies (user_id, send_id, gmail_message_id, class, original_class, "
+        "confidence, bounce_status, received_at, created_at) "
+        "VALUES (?, ?, ?, ?, ?, 1.0, ?, ?, 'x')",
+        (user, send_id, f"r{send_id}{cls}", cls, cls, status, when.isoformat()),
     )
 
 
@@ -285,6 +297,74 @@ def test_recent_sends_settle_before_they_count(
     health = send_health.measure(connection, user_id=user, now=NOW)
     assert (health.sent, health.window) == (25, 10)
     assert _promote(connection, user, tmp_path) == "free"
+
+
+def test_h1_correcting_a_stop_does_not_clear_the_record(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _sent(connection, user, 25, OLD)
+    _reply(connection, user, ids[0], "stop", when=NOW - timedelta(days=3))
+    reply_id = int(connection.execute("SELECT MAX(id) FROM email_replies").fetchone()[0])
+
+    replies.change_class(connection, user_id=user, reply_id=reply_id, new_class="neutral")
+
+    health = send_health.measure(connection, user_id=user, now=NOW)
+    assert "reply_unclear" in health.reasons and health.unclear_recent == 1
+    assert _promote(connection, user, tmp_path) == "free"
+
+
+def test_h1_an_unsure_reply_in_the_window_is_not_healthy(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _sent(connection, user, 25, OLD)
+    _reply(connection, user, ids[0], "needs_review", when=NOW - timedelta(days=3))
+    reply_id = int(connection.execute("SELECT MAX(id) FROM email_replies").fetchone()[0])
+    assert _promote(connection, user, tmp_path) == "free"
+
+    replies.change_class(connection, user_id=user, reply_id=reply_id, new_class="positive")
+    assert _promote(connection, user, tmp_path) == "free"  # still unclear for 30 days
+
+
+def test_h2_editing_drafts_never_hides_a_bounce(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _sent(connection, user, 25, OLD)
+    for send_id in ids[:4]:
+        _reply(connection, user, send_id, "bounce", when=OLD, status="5.1.1")
+    # Every version behind those sends is pruned (as 20 edits would do).
+    connection.execute("PRAGMA foreign_keys = OFF")
+    connection.execute("DELETE FROM draft_versions")
+    connection.execute("PRAGMA foreign_keys = ON")
+
+    health = send_health.measure(connection, user_id=user, now=NOW)
+    assert (health.sent, health.hard_bounces) == (25, 4) and "bounce_rate" in health.reasons
+    assert _promote(connection, user, tmp_path) == "free"
+
+
+def test_h3_the_reply_sweep_cannot_reset_the_bounce_rate(
+    connection: sqlite3.Connection, user: int, tmp_path: Path
+) -> None:
+    ids = _sent(connection, user, 30, NOW - timedelta(days=400))
+    for send_id in ids[:10]:
+        _reply(connection, user, send_id, "bounce", when=NOW - timedelta(days=400), status="5.1.1")
+
+    reply_check.sweep(connection, now=NOW)
+
+    health = send_health.measure(connection, user_id=user, now=NOW)
+    assert health.window == 0 and "too_few_sent" in health.reasons  # outside retention
+    assert _promote(connection, user, tmp_path) == "free"
+
+
+def test_q1_promotion_stops_early_for_new_students(
+    connection: sqlite3.Connection, user: int
+) -> None:
+    _sent(connection, user, 5, NOW - timedelta(days=3))
+    statements: list[str] = []
+    connection.set_trace_callback(statements.append)
+    health = send_health.measure(connection, user_id=user, now=NOW, stop_early=True)
+    connection.set_trace_callback(None)
+
+    assert set(health.reasons) == {"too_new", "too_few_sent"} and len(statements) == 1
 
 
 def test_plans_are_deleted_with_the_account(connection: sqlite3.Connection, user: int) -> None:

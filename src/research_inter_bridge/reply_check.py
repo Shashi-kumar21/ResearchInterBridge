@@ -252,9 +252,9 @@ def _record(
     result = classify_message(message)
     cursor = connection.execute(
         "INSERT INTO email_replies (user_id, send_id, account_id, gmail_message_id, "
-        "gmail_thread_id, class, confidence, rules_json, evidence_json, bounce_status, "
-        "received_at, created_at, return_date, rfc_message_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "gmail_thread_id, class, original_class, confidence, rules_json, evidence_json, "
+        "bounce_status, received_at, created_at, return_date, rfc_message_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (gmail_message_id) DO NOTHING",
         (
             user_id,
@@ -262,6 +262,7 @@ def _record(
             account_id,
             message.id,
             message.thread_id,
+            result.cls,
             result.cls,
             result.confidence,
             json.dumps(list(result.rules)),

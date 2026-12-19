@@ -2456,6 +2456,7 @@ def sending_health(
         hard_bounces=health.hard_bounces,
         hard_bounce_rate=health.hard_bounce_rate,
         stops_recent=health.stops_recent,
+        unclear_recent=health.unclear_recent,
         uncovered=health.uncovered,
         reasons=list(health.reasons),
         auto_promotion=settings.plan_auto_promotion,

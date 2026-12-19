@@ -189,8 +189,8 @@ def queue(
         cursor = connection.execute(
             "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
             "sender_account_id, message_id, status, send_after, created_at, updated_at, "
-            "university_key, recipient_country, follow_up_of_send_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+            "university_key, recipient_country, follow_up_of_send_id, kind) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 draft_id,
@@ -204,6 +204,11 @@ def queue(
                 university,
                 country,
                 version.follow_up_of_send_id,
+                "follow_up"
+                if version.follow_up_of_send_id is not None
+                else "response"
+                if version.reply_to_reply_id is not None
+                else "first",
             ),
         )
         send_id = int(cursor.lastrowid or 0)
