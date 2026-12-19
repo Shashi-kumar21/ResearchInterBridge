@@ -14,6 +14,7 @@ export function SiteHeader() {
       </Link>
       <span className="phase">Emails go out only after you approve them</span>
       <nav className="site-nav" aria-label="Account">
+        <Link href="/dashboard">Dashboard</Link>
         <Link href="/onboarding">Profile</Link>
         <Link href="/documents">Documents</Link>
         <Link href="/facts">Facts</Link>
