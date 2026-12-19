@@ -433,14 +433,20 @@ def _finish(
             f"email.send_{status}",
             {"draft_id": int(row["draft_id"]), "error_code": code},
         )
-        _notify_send(connection, int(row["user_id"]), int(row["id"]), status)
+        _notify_send(connection, int(row["user_id"]), int(row["id"]), status, code)
     return status
 
 
-def _notify_send(connection: sqlite3.Connection, user_id: int, send_id: int, status: str) -> None:
-    """A failed or unknown outcome is news for the student (Phase 12a)."""
+#: Cancels the student caused themselves: no notification (QA m1 on #83).
+STUDENT_CAUSED = ("draft_changed", "approval_withdrawn", "follow_up_skipped", "undone")
 
-    if status in ("failed", "unknown"):
+
+def _notify_send(
+    connection: sqlite3.Connection, user_id: int, send_id: int, status: str, code: str = ""
+) -> None:
+    """A failed, unknown or system-cancelled outcome is news for the student."""
+
+    if status in ("failed", "unknown") or (status == "cancelled" and code not in STUDENT_CAUSED):
         notifications.add(
             connection,
             user_id=user_id,

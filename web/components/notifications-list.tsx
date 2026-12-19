@@ -25,6 +25,7 @@ const TEXT: Readonly<Record<NotificationKind, string>> = {
   send_failed: "An email could not be sent.",
   send_bounced: "An email bounced: the address did not accept it.",
   send_unknown: "An email may or may not have been sent. Check your Gmail Sent folder before retrying.",
+  send_cancelled: "A scheduled email was not sent: a check failed when it was due. Open the draft to see why.",
   account_needs_reauth: "A Gmail account needs to be connected again.",
   reply_tracking_lost: "Reply tracking stopped: read permission was removed in Google.",
   plan_changed: "Your sending plan changed.",
@@ -43,7 +44,8 @@ export function hrefFor(item: NotificationItem): string | null {
     case "send_failed":
     case "send_bounced":
     case "send_unknown":
-      return "/drafts";
+    case "send_cancelled":
+      return item.draft_id ? `/drafts?draft=${item.draft_id}` : "/drafts";
     default:
       return "/accounts";
   }

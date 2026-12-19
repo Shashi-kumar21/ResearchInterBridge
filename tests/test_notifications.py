@@ -229,6 +229,7 @@ def test_routes_are_scoped_and_content_free(tmp_path: Path) -> None:
             "created_at",
             "read_at",
             "available",
+            "draft_id",
         }
         assert client.post(f"/api/notifications/{item['id']}/read").status_code == 204
         assert client.get("/api/notifications/count").json() == {"unread": 0}

@@ -72,6 +72,30 @@ const UNSENT: Readonly<Record<string, string>> = {
   follow_up_skipped: "You skipped this follow-up. Nothing was sent.",
 };
 
+/** Where to fix a send that did not go out (Phase 12c, actionable errors). */
+const FIXES: Readonly<Record<string, { readonly href: string; readonly label: string }>> = {
+  send_reauth_needed: { href: "/accounts", label: "Reconnect the Gmail account" },
+  gmail_reauth_needed: { href: "/accounts", label: "Reconnect the Gmail account" },
+  send_sender_missing: { href: "/accounts", label: "Choose a Gmail account" },
+  sender_name_missing: { href: "/onboarding", label: "Add your name to your profile" },
+  cv_pdf_too_large: { href: "/cv", label: "Shorten your CV" },
+  cv_pdf_empty: { href: "/cv", label: "Check your CV" },
+  follow_up_suppressed: { href: "/replies", label: "See the professor's reply" },
+};
+
+export const GMAIL_SENT_URL = "https://mail.google.com/mail/u/0/#sent";
+
+/** A link to where the problem behind this send can be fixed, if there is one. */
+export function fixFor(send: SendRecord): { readonly href: string; readonly label: string } | null {
+  if (send.status === "unknown") {
+    return { href: GMAIL_SENT_URL, label: "Open your Gmail Sent folder" };
+  }
+  if (["failed", "cancelled", "paused"].includes(send.status)) {
+    return FIXES[send.error_code ?? ""] ?? null;
+  }
+  return null;
+}
+
 /** Why a due send is waiting (Phase 10g guardrails). */
 const HOLDS: Readonly<Record<string, string>> = {
   spacing: "emails from one Gmail account go out at least 90 seconds apart.",
