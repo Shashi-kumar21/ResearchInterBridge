@@ -219,7 +219,12 @@ def test_migration_28_keeps_entries_and_adds_source_reply_and_stop(tmp_path: Pat
             password="correct horse battery staple",
             consents=("personal_data", "document_processing"),
         ).user_id
-        suppression.add(connection, user_id=user, address="kept@example.org")
+        # A row as the version-27 schema stored it (no source or reply_id yet).
+        connection.execute(
+            "INSERT INTO suppressed_addresses (user_id, address, reason, created_at) "
+            "VALUES (?, 'kept@example.org', 'opt_out', 't')",
+            (user,),
+        )
 
         db.apply_migrations(connection)
 

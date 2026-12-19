@@ -41,7 +41,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from . import db, email_accounts, gmail_send
+from . import classifier, db, email_accounts, gmail_send, replies
 from .config import Settings
 from .logging import get_logger
 
@@ -104,10 +104,10 @@ class CheckResult:
     calls: list[str] = field(default_factory=list)
 
 
-def classify_message(message: Message) -> tuple[str, float, list[str], list[str], str | None]:
-    """Placeholder until 11c: (class, confidence, rule ids, phrases, bounce status)."""
+def classify_message(message: Message) -> classifier.Classification:
+    """Classify a fetched message with the rule table (11c)."""
 
-    return "needs_review", 0.0, [], [], None
+    return classifier.classify(message.headers, message.text, message.report)
 
 
 def _headers(payload: Mapping[str, object]) -> dict[str, str]:
@@ -244,9 +244,11 @@ def _record(
     send_id: int,
     message: Message,
     now: datetime,
-) -> None:
-    label, confidence, rules, phrases, bounce = classify_message(message)
-    connection.execute(
+) -> tuple[int, classifier.Classification] | None:
+    """Insert the classified reply (inside the caller's transaction)."""
+
+    result = classify_message(message)
+    cursor = connection.execute(
         "INSERT INTO email_replies (user_id, send_id, account_id, gmail_message_id, "
         "gmail_thread_id, class, confidence, rules_json, evidence_json, bounce_status, "
         "received_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
@@ -257,15 +259,16 @@ def _record(
             account_id,
             message.id,
             message.thread_id,
-            label,
-            confidence,
-            json.dumps(rules),
-            json.dumps(phrases),
-            bounce,
+            result.cls,
+            result.confidence,
+            json.dumps(list(result.rules)),
+            json.dumps(list(result.phrases)),
+            result.bounce_status,
             now.isoformat(),
             now.isoformat(),
         ),
     )
+    return (int(cursor.lastrowid or 0), result) if cursor.rowcount else None
 
 
 def check_account(
@@ -352,6 +355,14 @@ def check_account(
             f"messages/{pending['gmail_message_id']}",
             {"format": "metadata", "metadataHeaders": ["Message-ID"]},
         )
+        if status == 404:
+            # The sent copy was deleted: store an empty sentinel so it is not
+            # looked up on every check (QA nit on #76).
+            with db.transaction(connection):
+                connection.execute(
+                    "UPDATE email_sends SET rfc_message_id = '' WHERE id = ?", (int(pending["id"]),)
+                )
+            continue
         if status != 200:
             continue
         found = _MESSAGE_ID.findall(_headers(meta.get("payload") or {}).get("message-id", ""))
@@ -421,7 +432,7 @@ def check_account(
             result.skipped += 1
             continue  # same thread, but not a reply to one of our messages
         with db.transaction(connection):
-            _record(
+            stored = _record(
                 connection,
                 user_id=user_id,
                 account_id=account_id,
@@ -429,6 +440,16 @@ def check_account(
                 message=message,
                 now=moment,
             )
+            if stored is not None:
+                # Same transaction: the reply and its effects commit together.
+                replies.apply_effects(
+                    connection,
+                    user_id=user_id,
+                    reply_id=stored[0],
+                    send_id=int(send["id"]),
+                    result=stored[1],
+                    own_transaction=False,
+                )
         result.processed += 1
 
     # Delivery reports that Gmail did not thread with our message: metadata only.
@@ -455,7 +476,7 @@ def check_account(
                 continue
             result.fetched_full += 1
             with db.transaction(connection):
-                _record(
+                stored = _record(
                     connection,
                     user_id=user_id,
                     account_id=account_id,
@@ -463,6 +484,15 @@ def check_account(
                     message=parse_message(raw),
                     now=moment,
                 )
+                if stored is not None:
+                    replies.apply_effects(
+                        connection,
+                        user_id=user_id,
+                        reply_id=stored[0],
+                        send_id=int(send["id"]),
+                        result=stored[1],
+                        own_transaction=False,
+                    )
             result.processed += 1
     stamp(latest)
     return result
