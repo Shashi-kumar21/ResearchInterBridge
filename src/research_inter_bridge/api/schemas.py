@@ -974,6 +974,80 @@ class SendingHealthOut(BaseModel):
     auto_promotion: bool
 
 
+class ActivityEventOut(BaseModel):
+    """One event about the student: no metadata, ever (ADR-033)."""
+
+    id: int
+    action: str
+    outcome: str
+    occurred_at: str
+    target_type: str | None
+    target_id: str | None
+
+
+class ActivityOut(BaseModel):
+    events: list[ActivityEventOut]
+    #: Pass as ``before`` for the next page; None at the end.
+    next_before: int | None
+
+
+class DeadlineOut(BaseModel):
+    program_id: int
+    name: str
+    closing_date: str
+    status: str
+    official_url: str | None
+    last_checked_at: str | None
+
+
+class DashboardOut(BaseModel):
+    """Counts of stored rows only; each block names its source (Phase 12b)."""
+
+    has_profile: bool
+    profile_percent: int
+    profile_missing: list[str]
+    facts: dict[str, int]
+    documents: dict[str, int]
+    cv_versions: int
+    cv_approved: int
+    cv_suggestions_pending: int
+    shortlist: dict[str, int]
+    deadlines: list[DeadlineOut]
+    drafts: dict[str, int]
+    sends: dict[str, int]
+    replies: dict[str, int]
+    follow_ups_pending: int
+    accounts: dict[str, int]
+    plan: str
+    daily_cap: int
+    health_reasons: list[str]
+    notifications_unread: int
+
+
+class NotificationOut(BaseModel):
+    """What happened and what it points at; never content (ADR-033)."""
+
+    id: int
+    kind: str
+    target_type: str
+    target_id: int | None
+    created_at: str
+    read_at: str | None
+    #: False when the target was deleted since.
+    available: bool
+    #: For a send target, its draft, so the link opens it.
+    draft_id: int | None = None
+
+
+class NotificationListOut(BaseModel):
+    notifications: list[NotificationOut]
+    unread: int
+
+
+class NotificationCountOut(BaseModel):
+    unread: int
+
+
 class ReplyCountOut(BaseModel):
     new_count: int
 
