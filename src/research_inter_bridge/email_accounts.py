@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
-from . import db
+from . import db, notifications
 from .config import Settings
 from .errors import EmailAccountError
 
@@ -247,11 +247,12 @@ def mark_needs_reauth(connection: sqlite3.Connection, *, account_id: int) -> Non
     """Flag an account whose refresh token Google refused (QA point 7 on Phase 10)."""
 
     with db.transaction(connection):
-        connection.execute(
-            "UPDATE connected_email_accounts SET needs_reauth = 1, updated_at = ? WHERE id = ?",
+        changed = connection.execute(
+            "UPDATE connected_email_accounts SET needs_reauth = 1, updated_at = ? "
+            "WHERE id = ? AND needs_reauth = 0",
             (db.utc_now(), account_id),
-        )
-        db.record_audit_event(
+        ).rowcount
+        audit_id = db.record_audit_event(
             connection,
             actor="system",
             action="email_account.needs_reauth",
@@ -260,6 +261,19 @@ def mark_needs_reauth(connection: sqlite3.Connection, *, account_id: int) -> Non
             target_id=str(account_id),
             metadata={"provider": "gmail"},
         )
+        owner = connection.execute(
+            "SELECT user_id FROM connected_email_accounts WHERE id = ?", (account_id,)
+        ).fetchone()
+        if changed and owner is not None:
+            # Once per occurrence: a later reconnect and failure notifies again.
+            notifications.add(
+                connection,
+                user_id=int(owner[0]),
+                kind="account_needs_reauth",
+                target_type="email_account",
+                target_id=account_id,
+                event_key=f"account:{account_id}:{audit_id}",
+            )
 
 
 def disconnect(

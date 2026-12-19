@@ -1169,6 +1169,35 @@ MIGRATIONS: tuple[Migration, ...] = (
             "THEN 'needs_review' ELSE class END",
         ),
     ),
+    Migration(
+        version=34,
+        name="notifications",
+        statements=(
+            # Phase 12a (ADR-033): in-app notifications, kind and target only.
+            # Keyed on the event, so a repeat event notifies again (QA B1 on #82).
+            """
+            CREATE TABLE IF NOT EXISTS notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK (kind IN (
+                    'reply_answerable', 'reply_needs_review', 'follow_up_ready',
+                    'send_failed', 'send_bounced', 'send_unknown',
+                    'account_needs_reauth', 'reply_tracking_lost', 'plan_changed'
+                )),
+                target_type TEXT NOT NULL,
+                target_id INTEGER,
+                event_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                UNIQUE (user_id, kind, event_key)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications "
+            "(user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications (user_id) "
+            "WHERE read_at IS NULL",
+        ),
+    ),
 )
 
 

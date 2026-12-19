@@ -6,7 +6,6 @@
 
 import { useEffect, useState } from "react";
 
-import { REPLIES_CHANGED } from "./replies-badge";
 import {
   ApiError,
   changeReplyClass,
@@ -17,6 +16,7 @@ import {
   type ReplyItem,
 } from "@/lib/api";
 import { describeApiError } from "@/lib/errors";
+import { REPLIES_CHANGED } from "@/lib/events";
 import { formatDate } from "@/lib/format";
 
 import { LoadingPanel, RetryPanel, SignedOutPanel } from "./account-panels";

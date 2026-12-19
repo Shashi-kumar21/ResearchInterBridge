@@ -42,6 +42,7 @@ from . import (
     email_accounts,
     followups,
     llm,
+    notifications,
     plans,
     profiles,
     replies,
@@ -654,6 +655,7 @@ def export_account_data(connection: sqlite3.Connection, user_id: int) -> dict[st
         "suppressed_addresses": suppression.export_payload(connection, user_id),
         "email_replies": replies.export_payload(connection, user_id),
         "follow_ups": followups.export_payload(connection, user_id),
+        "notifications": notifications.export_payload(connection, user_id),
     }
 
 
