@@ -1,27 +1,36 @@
 "use client";
 
 // The header's count of replies that need the student (task.md §3.12: notify in
-// the app). One request when a page opens; no polling. Errors (signed out, API
+// the app). One request when a page opens, and again after a change on the
+// Replies screen; no polling. Errors (signed out, API
 // down) simply show no badge.
 
 import { useEffect, useState } from "react";
 
 import { countNewReplies } from "@/lib/api";
 
+/** Fired by the Replies screen after a change, so the badge refreshes (QA p3 on #79). */
+export const REPLIES_CHANGED = "rib:replies-changed";
+
 export function RepliesBadge() {
   const [count, setCount] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    countNewReplies()
-      .then((result) => {
-        if (!cancelled) {
-          setCount(result.new_count);
-        }
-      })
-      .catch(() => undefined);
+    const load = (): void => {
+      countNewReplies()
+        .then((result) => {
+          if (!cancelled) {
+            setCount(result.new_count);
+          }
+        })
+        .catch(() => undefined);
+    };
+    load();
+    window.addEventListener(REPLIES_CHANGED, load);
     return () => {
       cancelled = true;
+      window.removeEventListener(REPLIES_CHANGED, load);
     };
   }, []);
 

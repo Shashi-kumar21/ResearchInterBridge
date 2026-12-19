@@ -28,6 +28,7 @@ from .. import (
     ratelimit,
     recommendations,
     replies,
+    send_health,
     send_timing,
     sendpolicy,
     sends,
@@ -139,6 +140,7 @@ from .schemas import (
     ReviewItemOut,
     ReviewOut,
     SendAllowanceOut,
+    SendingHealthOut,
     SendListOut,
     SendOut,
     SendRequest,
@@ -2438,6 +2440,29 @@ def _new_count(items: Sequence[replies.ReplyItem]) -> int:
     return sum(1 for item in items if not item.reply.reviewed and item.reply.cls in wanted)
 
 
+@router.get("/sending/health", response_model=SendingHealthOut, tags=["sends"])
+def sending_health(
+    account: CurrentAccount, connection: Connection, settings: SettingsDep, response: Response
+) -> SendingHealthOut:
+    """Bounces, stops and coverage behind the plan; read-only, never promotes."""
+
+    response.headers["Cache-Control"] = "no-store"
+    health = send_health.measure(connection, user_id=account.user_id, now=datetime.now(UTC))
+    return SendingHealthOut(
+        plan=plans.plan_of(connection, account.user_id),  # type: ignore[arg-type]
+        sent=health.sent,
+        first_sent_at=health.first_sent_at,
+        window=health.window,
+        hard_bounces=health.hard_bounces,
+        hard_bounce_rate=health.hard_bounce_rate,
+        stops_recent=health.stops_recent,
+        unclear_recent=health.unclear_recent,
+        uncovered=health.uncovered,
+        reasons=list(health.reasons),
+        auto_promotion=settings.plan_auto_promotion,
+    )
+
+
 @router.get("/replies/count", response_model=ReplyCountOut, tags=["replies"])
 def count_replies(
     account: CurrentAccount, connection: Connection, response: Response
@@ -2503,5 +2528,8 @@ def prepare_reply_response(
     """Prepare a response draft; it needs fresh approval and is never sent automatically."""
 
     _check_draft_budget(connection, account.user_id)
+    replaced = replies.replaces_unapproved_response(
+        connection, user_id=account.user_id, reply_id=reply_id
+    )
     draft = replies.response_draft(connection, user_id=account.user_id, reply_id=reply_id)
-    return ResponseDraftOut(draft_id=draft.id)
+    return ResponseDraftOut(draft_id=draft.id, replaced_unapproved=replaced)

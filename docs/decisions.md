@@ -1250,3 +1250,43 @@ deletion; account choice on drafts; the settings screen.
   stop signals are real.
 
 The plan and slices are in `docs/plan-phase-11.md`.
+
+## ADR-032 — Auto-promotion from real sending signals
+
+* **Status:** accepted for review. The flag stays off until QA and the Owner
+  have reviewed the thresholds.
+* **Context:** ADR-029 kept `RIB_PLAN_AUTO_PROMOTION` off because, without
+  bounce and stop data, "no problems" would be true for everyone. ADR-031's
+  reply tracking now supplies those signals.
+* **Decision:**
+  * A free student is promoted to `established` when all of these hold:
+    * at least 14 days since the first send;
+    * at least 20 first-contact emails sent;
+    * a hard-bounce rate of 5% or less over the newest 50 settled sends,
+      where a send is settled once it is 2 days old;
+    * no stop request in 30 days;
+    * every send in that window covered by reply tracking.
+  * **Follow-ups and responses do not count as sends.** They go to an
+    address that already received mail, so counting them would inflate the
+    volume and dilute the bounce rate.
+  * Without reply tracking the signals are missing, and missing is never
+    healthy. Those students stay on `free` unless the Owner grants a plan.
+  * Complaints are not visible through the Gmail API. They are shown as
+    unknown, never as zero.
+  * The record can't be edited by the student (QA H1–H3 on #80):
+    * stops count as the classifier first saw them (`original_class`);
+    * a stop the student corrected, or any unsure reply, in the last 30 days
+      is "unclear" and blocks promotion;
+    * what a send was is stored on the send (`email_sends.kind`), so draft
+      edits never change the count;
+    * the window only includes sends inside the 12-month reply retention, so
+      the sweep can't erase bounces.
+* **Consequences:**
+  * Promotion only happens for students who opted into `gmail.readonly`.
+  * The thresholds are constants in `send_health.py`, reviewed by QA.
+* **Open for the Owner (QA d1):** promotion is one-way today.
+  * Proposed: while the flag is on, the same check demotes an
+    *auto*-promoted student back to `free` (audited) when it finds
+    `bounce_rate` or `recent_stop`. Owner grants are never touched.
+  * Not built until the Owner decides.
+

@@ -1147,6 +1147,28 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE email_replies ADD COLUMN rfc_message_id TEXT",
         ),
     ),
+    Migration(
+        version=33,
+        name="send_health_facts",
+        statements=(
+            # QA H2 on #80: what a send was, kept on the send itself, so editing
+            # or pruning draft versions never changes the health count.
+            "ALTER TABLE email_sends ADD COLUMN kind TEXT NOT NULL DEFAULT 'first' "
+            "CHECK (kind IN ('first', 'follow_up', 'response'))",
+            "UPDATE email_sends SET kind = 'follow_up' WHERE follow_up_of_send_id IS NOT NULL "
+            "OR EXISTS (SELECT 1 FROM draft_versions AS v WHERE v.draft_id = email_sends.draft_id "
+            "AND v.version_no = email_sends.version_no AND v.follow_up_of_send_id IS NOT NULL)",
+            "UPDATE email_sends SET kind = 'response' WHERE EXISTS (SELECT 1 FROM draft_versions "
+            "AS v WHERE v.draft_id = email_sends.draft_id "
+            "AND v.version_no = email_sends.version_no AND v.reply_to_reply_id IS NOT NULL)",
+            # QA H1 on #80: what the classifier first said. A student's correction
+            # changes `class`, never this. Rows already corrected by hand have an
+            # unknown original, recorded conservatively as needs_review.
+            "ALTER TABLE email_replies ADD COLUMN original_class TEXT",
+            "UPDATE email_replies SET original_class = CASE WHEN rules_json = '[\"manual\"]' "
+            "THEN 'needs_review' ELSE class END",
+        ),
+    ),
 )
 
 

@@ -46,7 +46,7 @@ function serve(items: ReturnType<typeof item>[]) {
       return Promise.resolve(json({ ...target, reply_class: body.reply_class, reviewed: true, why: [] }));
     }
     if (url.endsWith("/response")) {
-      return Promise.resolve(json({ draft_id: 5 }));
+      return Promise.resolve(json({ draft_id: 5, replaced_unapproved: id === 3 }));
     }
     if (url.endsWith("/reviewed")) {
       return Promise.resolve(json({ ...target, reviewed: true }));
@@ -104,6 +104,20 @@ describe("RepliesList", () => {
     expect(await screen.findByText(/nothing is sent automatically/)).toBeVisible();
     expect(screen.getByRole("link", { name: /review and approve it/ })).toHaveAttribute("href", "/drafts?draft=5");
     expect(calls.some((c) => c.url.endsWith("/send"))).toBe(false);
+  });
+
+  it("says when a response sets aside unapproved edits, and refreshes the badge", async () => {
+    serve([item(3, "positive")]);
+    const changed = vi.fn();
+    window.addEventListener("rib:replies-changed", changed);
+    const user = userEvent.setup();
+    render(<RepliesList />);
+
+    await user.click(await screen.findByRole("button", { name: "Write a response to Prof 3" }));
+
+    expect(await screen.findByText(/unapproved response to an earlier reply was set aside/)).toBeVisible();
+    expect(changed).toHaveBeenCalledTimes(1);
+    window.removeEventListener("rib:replies-changed", changed);
   });
 
   it("changes a type and says when that blocks the professor", async () => {

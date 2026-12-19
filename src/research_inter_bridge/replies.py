@@ -290,7 +290,9 @@ def thread_for(
         return None, (), None
 
     def valid(value: object) -> str | None:
-        return str(value) if value and _MESSAGE_ID_RE.match(str(value)) else None
+        # mime refuses ids over 200 characters too (QA p1 on #79).
+        text = str(value) if value else ""
+        return text if text and len(text) <= MAX_ID_LENGTH and _MESSAGE_ID_RE.match(text) else None
 
     ours = valid(row["ours"]) or valid(row["message_id"])
     theirs = valid(row["rfc_message_id"])
@@ -299,6 +301,30 @@ def thread_for(
     same_mailbox = account_id is not None and row["account_id"] == account_id
     thread = str(row["gmail_thread_id"]) if row["gmail_thread_id"] and same_mailbox else None
     return in_reply_to, references, thread
+
+
+#: The longest Message-ID mime accepts in a header.
+MAX_ID_LENGTH = 200
+
+
+def replaces_unapproved_response(
+    connection: sqlite3.Connection, *, user_id: int, reply_id: int
+) -> bool:
+    """True when preparing this response would set aside an unapproved response to
+    another reply (QA p2 on #79). The old text stays in the draft's history."""
+
+    from . import drafts  # noqa: PLC0415 - avoid an import cycle
+
+    row = connection.execute(
+        "SELECT s.draft_id FROM email_replies AS r JOIN email_sends AS s ON s.id = r.send_id "
+        "WHERE r.id = ? AND r.user_id = ?",
+        (reply_id, user_id),
+    ).fetchone()
+    if row is None:
+        return False
+    current = drafts.get_draft(connection, user_id=user_id, draft_id=int(row["draft_id"]))
+    answered = current.current.reply_to_reply_id
+    return answered is not None and answered != reply_id and current.approval is None
 
 
 #: Left in a meeting response until the student writes the time; lint blocks it.
