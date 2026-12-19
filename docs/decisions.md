@@ -1297,3 +1297,28 @@ The plan and slices are in `docs/plan-phase-11.md`.
   * **Follow-ups without reply tracking: kept off.** A follow-up is offered
     only when reply tracking covered the original email (ADR-031,
     `followups.coverage_reason`).
+
+## ADR-033 — Dashboard, notifications, activity and account deletion
+
+* **Status:** accepted (Owner, 2026-12-19).
+* **Context:** task.md §3.14 and §9 item 12 ask for a dashboard that pulls
+  every workflow together, plus notifications, the audit trail, actionable
+  errors and export/delete controls.
+* **Decisions:**
+  * **Notifications are in-app only.** A bell and a list, with no email
+    digest. That means no paid email service and no system mail sent from
+    our domain. A notification stores the kind and target only, never
+    content.
+  * **Students see their own activity, sanitized.** It shows events from an
+    allowlist with the action, outcome and time, and never metadata. Audit
+    rows gain `subject_user_id` (`ON DELETE SET NULL`), so a deleted account
+    leaves the security record without the link to the person.
+  * **Account deletion is immediate.** The export is offered first. The
+    student re-enters the password and types a confirmation, and the
+    existing cascade does the rest. There is no grace period or scheduled
+    job.
+  * **QA verdicts are also posted on GitHub PRs,** as a durable record.
+* **Consequences:**
+  * A student learns of new events when they next open the site. This is
+    stated on the notifications page.
+  * Events from before migration 35 don't appear in Activity.
