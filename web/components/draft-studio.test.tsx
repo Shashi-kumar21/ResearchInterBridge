@@ -428,5 +428,21 @@ describe("DraftStudio", () => {
     expect(await screen.findByText("Sent")).toBeVisible();
     expect(screen.queryByText("Approved")).toBeNull();
   });
+
+  it("marks a prepared follow-up in the list and explains it in the editor (Phase 11d)", async () => {
+    const summary = {
+      id: 5, target_id: 11, target_name: "Jane Doe", subject: "Re: s", version_no: 3, recipient: "jane.doe@cs.example.edu",
+      flag_count: 0, approved: false, send_status: "sent", follow_up: true, updated_at: "2026-12-14T10:00:00Z",
+    };
+    const current = version(3, { subject: "Re: Research internship inquiry", follow_up_of_send_id: 9 });
+    fetchMock.mockImplementation(router(ready({ drafts: [summary], current: draft({ current, history: [current] }) })));
+    const user = userEvent.setup();
+    render(<DraftStudio />);
+
+    expect(await screen.findByText("Follow-up ready")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /draft for Jane Doe/ }));
+    expect(await screen.findByTestId("follow-up-hint")).toHaveTextContent("reply tracking found no reply");
+    expect(screen.getByRole("button", { name: "Skip this follow-up" })).toBeEnabled();
+  });
 });
 

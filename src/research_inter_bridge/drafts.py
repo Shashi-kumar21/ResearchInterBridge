@@ -22,6 +22,7 @@ task.md §3.8, ADR-026. Rules enforced here:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
@@ -72,6 +73,8 @@ class DraftVersion:
     body_norm_sha256: str
     content_sha256: str
     created_at: str
+    #: The send this version follows up (Phase 11d), or None for a first email.
+    follow_up_of_send_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +97,8 @@ class DraftSummary:
     flag_count: int
     approved: bool
     updated_at: str
+    #: The current version is a prepared follow-up (Phase 11d).
+    follow_up: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +185,7 @@ def set_sender(
         evidence=list(current.evidence),
         flags=list(current.flags),
         sender_account_id=account_id,
+        follow_up_of_send_id=current.follow_up_of_send_id,
     )
 
 
@@ -232,6 +238,7 @@ def edit(
         evidence=list(current.evidence),
         flags=list(current.flags),
         sender_account_id=current.sender_account_id,
+        follow_up_of_send_id=current.follow_up_of_send_id,
     )
 
 
@@ -275,7 +282,11 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
 
     rows = connection.execute(
         "SELECT d.id, d.target_id, d.updated_at, v.id AS version_id, v.version_no, v.subject, "
-        "v.recipient, v.flags_json, v.content_sha256, "
+        "v.recipient, v.flags_json, v.content_sha256, v.follow_up_of_send_id, "
+        "(SELECT 1 FROM follow_ups AS f WHERE f.send_id = v.follow_up_of_send_id "
+        "AND f.status = 'prepared') AS follow_up_prepared, "
+        "(SELECT 1 FROM email_replies AS r JOIN email_sends AS rs ON rs.id = r.send_id "
+        "WHERE rs.draft_id = d.id AND r.class <> 'out_of_office' LIMIT 1) AS has_reply, "
         "a.draft_version_id AS approved_version, a.content_sha256 AS approved_hash "
         "FROM email_drafts AS d "
         "JOIN draft_versions AS v ON v.draft_id = d.id AND v.version_no = "
@@ -314,6 +325,9 @@ def summaries(connection: sqlite3.Connection, *, user_id: int) -> tuple[DraftSum
                 flag_count=len(json.loads(row["flags_json"])),
                 approved=approved,
                 updated_at=str(row["updated_at"]),
+                follow_up=row["follow_up_of_send_id"] is not None
+                and bool(row["follow_up_prepared"])
+                and not row["has_reply"],
             )
         )
     return tuple(result)
@@ -450,6 +464,18 @@ def export_payload(connection: sqlite3.Connection, user_id: int) -> list[dict[st
 # --------------------------------------------------------------------------- #
 
 
+def salutation_for(member: faculty_service.FacultyMember) -> str:
+    """'Dear Professor X,' only when the verified title says so; else 'Dear X,'."""
+
+    if member.title and "professor" in member.title.casefold():
+        return f"Dear Professor {member.full_name},"
+    return f"Dear {member.full_name},"
+
+
+def signature_name(profile: profiles.StudentProfile) -> str:
+    return (profile.preferred_name or profile.full_name).strip()
+
+
 def compose(
     profile: profiles.StudentProfile,
     member: faculty_service.FacultyMember,
@@ -492,11 +518,7 @@ def compose(
             "reference before approving."
         )
 
-    salutation = (
-        f"Dear Professor {member.full_name},"
-        if member.title and "professor" in member.title.casefold()
-        else f"Dear {member.full_name},"
-    )
+    salutation = salutation_for(member)
     evidence.append({"claim": f"Name: {member.full_name}", "source": member.profile_url})
 
     intro = _introduction(profile, flags)
@@ -700,10 +722,12 @@ def _store(
     evidence: list[dict[str, str]],
     flags: list[str],
     sender_account_id: int | None = None,
+    follow_up_of_send_id: int | None = None,
+    own_transaction: bool = True,
 ) -> Draft:
     stamp = db.utc_now()
     content = content_hash(subject, body, recipient, cv_version_id, sender_account_id)
-    with db.transaction(connection):
+    with db.transaction(connection) if own_transaction else contextlib.nullcontext():
         connection.execute(
             "INSERT INTO email_drafts (user_id, target_type, target_id, created_at, updated_at) "
             "VALUES (?, 'faculty', ?, ?, ?) ON CONFLICT (user_id, target_type, target_id) "
@@ -726,8 +750,8 @@ def _store(
         connection.execute(
             "INSERT INTO draft_versions (draft_id, user_id, version_no, source, subject, body, "
             "recipient, cv_version_id, sender_account_id, evidence_json, flags_json, "
-            "body_norm_sha256, content_sha256, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "body_norm_sha256, content_sha256, created_at, follow_up_of_send_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 draft_id,
                 user_id,
@@ -743,6 +767,7 @@ def _store(
                 normalised_body_hash(body),
                 content,
                 stamp,
+                follow_up_of_send_id,
             ),
         )
         connection.execute(
@@ -778,6 +803,9 @@ def _row_to_version(row: sqlite3.Row) -> DraftVersion:
         body_norm_sha256=str(row["body_norm_sha256"]),
         content_sha256=str(row["content_sha256"]),
         created_at=str(row["created_at"]),
+        follow_up_of_send_id=None
+        if row["follow_up_of_send_id"] is None
+        else int(row["follow_up_of_send_id"]),
     )
 
 
@@ -857,8 +885,22 @@ def lint_version(
                 connection, user_id=user_id, address=version.recipient
             )
             is not None,
+            follow_up_of=_followed_subject(connection, version.follow_up_of_send_id),
         )
     )
+
+
+def _followed_subject(connection: sqlite3.Connection, send_id: int | None) -> str | None:
+    """The subject of the email a follow-up version follows up, if any."""
+
+    if send_id is None:
+        return None
+    row = connection.execute(
+        "SELECT v.subject FROM email_sends AS s JOIN draft_versions AS v "
+        "ON v.draft_id = s.draft_id AND v.version_no = s.version_no WHERE s.id = ?",
+        (send_id,),
+    ).fetchone()
+    return None if row is None else str(row[0])
 
 
 # --------------------------------------------------------------------------- #

@@ -460,6 +460,38 @@ def test_the_sent_message_id_is_read_back_and_replies_match_it(
     assert [p for p, _ in gmail.calls].count("messages/mSent") == 1
 
 
+def test_a_failed_read_back_keeps_the_reply_for_the_next_check(
+    connection: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """QA R1b on #78: a reply citing only Gmail's id is not skipped while ours is unknown."""
+
+    user, account, _ = tracked(connection, tmp_path)
+    gmail = FakeGmail()
+    gmail.metadata["mSent"] = {"payload": {"headers": [{"name": "Message-ID", "value": REWRITTEN}]}}
+    gmail.history = [added(("m1", "T1", ["INBOX"]))]
+    gmail.messages["m1"] = reply("m1", "T1", REWRITTEN)
+    real = gmail.__call__
+    fails = {"n": 1}
+
+    def flaky(url, headers, timeout):  # type: ignore[no-untyped-def]
+        if "messages/mSent" in url and fails["n"]:
+            fails["n"] -= 1
+            return 503, {}
+        return real(url, headers, timeout)
+
+    first = check(connection, tmp_path, user, account, flaky)  # type: ignore[arg-type]
+    row = connection.execute(
+        "SELECT history_id, reply_ok_at FROM connected_email_accounts WHERE id = ?", (account,)
+    ).fetchone()
+    assert first.status == "incomplete" and first.processed == 0
+    assert row["reply_ok_at"] is None or row["reply_ok_at"] < NOW.isoformat()
+    assert row["history_id"] == "1000"
+
+    second = check(connection, tmp_path, user, account, flaky, now=NOW + timedelta(minutes=20))  # type: ignore[arg-type]
+    assert second.processed == 1
+    assert connection.execute("SELECT COUNT(*) FROM email_replies").fetchone()[0] == 1
+
+
 def test_a_bounce_outside_the_thread_matches_the_rewritten_id(
     connection: sqlite3.Connection, tmp_path: Path
 ) -> None:

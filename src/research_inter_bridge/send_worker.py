@@ -50,6 +50,7 @@ from . import (
     db,
     drafts,
     email_accounts,
+    followups,
     gmail_send,
     lint,
     mime,
@@ -90,6 +91,8 @@ PAUSE_CODES = frozenset({"gmail_reauth_needed", "gmail_service_misconfigured"})
 class Prepared:
     raw: bytes
     account_id: int
+    #: For a follow-up: the original Gmail thread to send into.
+    thread_id: str | None = None
 
 
 def recover_stale(connection: sqlite3.Connection, *, now: datetime | None = None) -> int:
@@ -275,6 +278,20 @@ def recheck(connection: sqlite3.Connection, row: sqlite3.Row, *, now: datetime) 
         attachment = mime.Attachment(
             filename=f"{profile_name or name} CV.pdf", content=cvpdf.render(cv_version.sections)
         )
+    in_reply_to, thread_id = None, None
+    if version.follow_up_of_send_id is not None:
+        # A follow-up is re-checked here too: any reply, bounce or stop since it
+        # was prepared cancels it (Phase 11d).
+        followups.require_still_wanted(
+            connection,
+            user_id=user_id,
+            send_id=version.follow_up_of_send_id,
+            now=now,
+            exclude_send_id=int(row["id"]),
+        )
+        in_reply_to, thread_id = followups.thread_headers(
+            connection, version.follow_up_of_send_id, account.id
+        )
     raw = mime.build(
         from_name=name,
         from_address=account.email,
@@ -284,8 +301,9 @@ def recheck(connection: sqlite3.Connection, row: sqlite3.Row, *, now: datetime) 
         message_id=str(row["message_id"]),
         date=now,
         attachment=attachment,
+        in_reply_to=in_reply_to,
     )
-    return Prepared(raw=raw, account_id=account.id)
+    return Prepared(raw=raw, account_id=account.id, thread_id=thread_id)
 
 
 def deliver(
@@ -313,6 +331,7 @@ def deliver(
             account_id=prepared.account_id,
             raw=prepared.raw,
             call=call,
+            thread_id=prepared.thread_id,
         )
     except gmail_send.GmailError as exc:
         if exc.code == "gmail_outcome_unknown":
@@ -464,6 +483,7 @@ async def run_forever(settings: Settings, stop: asyncio.Event) -> None:
                 # Reply checks (ADR-031): about once a minute, each account at most
                 # every 15 minutes.
                 reply_check.run_due(connection, settings)
+                followups.prepare_due(connection, settings)
             if sweep:
                 reply_check.sweep(connection)
             run_once(connection, settings)

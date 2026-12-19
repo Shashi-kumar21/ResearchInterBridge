@@ -39,7 +39,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from . import classifier, db, email_accounts, gmail_send, replies
 from .config import Settings
@@ -56,6 +56,8 @@ METADATA_HEADERS = ("References", "In-Reply-To", "Content-Type", "Auto-Submitted
 #: Sent messages whose real Message-ID is read back per check (metadata only).
 MAX_ID_LOOKUPS = 25
 DAEMON_QUERY = "from:(mailer-daemon OR postmaster) newer_than:2d"
+#: Incomplete checks in a row before moving on (coverage then restarts).
+MAX_FAIL_STREAK = 8
 _MESSAGE_ID = re.compile(r"<[^<>\s]+@[^<>\s]+>")
 
 #: ``get(url, headers, timeout) -> (status, json_body)``; injectable for tests.
@@ -251,7 +253,7 @@ def _record(
     cursor = connection.execute(
         "INSERT INTO email_replies (user_id, send_id, account_id, gmail_message_id, "
         "gmail_thread_id, class, confidence, rules_json, evidence_json, bounce_status, "
-        "received_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "received_at, created_at, return_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (gmail_message_id) DO NOTHING",
         (
             user_id,
@@ -266,9 +268,30 @@ def _record(
             result.bounce_status,
             now.isoformat(),
             now.isoformat(),
+            _return_iso(result.return_date, now),
         ),
     )
     return (int(cursor.lastrowid or 0), result) if cursor.rowcount else None
+
+
+def _return_iso(value: tuple[int, ...] | None, received: datetime) -> str | None:
+    """A stated return date as ISO; a day and month without a year is the next one."""
+
+    if not value:
+        return None
+    try:
+        if len(value) == 3:
+            candidate = date(value[0], value[1], value[2])
+        else:
+            candidate = date(received.year, value[0], value[1])
+            if candidate < received.date():
+                candidate = date(received.year + 1, value[0], value[1])
+    except (ValueError, OverflowError):
+        return None
+    # Ignore absurd dates ("back on 9999-12-31"; QA B4 on #78).
+    if not received.date() <= candidate <= (received + timedelta(days=180)).date():
+        return None
+    return candidate.isoformat()
 
 
 def check_account(
@@ -295,12 +318,25 @@ def check_account(
         connection, vault, user_id=user_id, account_id=account_id
     )
 
-    def stamp(history_id: object | None) -> None:
+    def stamp(history_id: object | None, *, ok: bool = False, fresh: bool = False) -> None:
+        """Record the check. ``ok``: history was read fully. ``fresh``: a new cursor
+        started, so nothing before now is covered."""
+
         with db.transaction(connection):
             connection.execute(
                 "UPDATE connected_email_accounts SET reply_checked_at = ?, "
-                "history_id = COALESCE(?, history_id) WHERE id = ?",
-                (moment.isoformat(), None if history_id is None else str(history_id), account_id),
+                "history_id = COALESCE(?, history_id), "
+                "reply_ok_at = CASE WHEN ? THEN ? ELSE reply_ok_at END, "
+                "tracking_since = CASE WHEN ? THEN ? ELSE tracking_since END WHERE id = ?",
+                (
+                    moment.isoformat(),
+                    None if history_id is None else str(history_id),
+                    ok,
+                    moment.isoformat(),
+                    fresh,
+                    moment.isoformat(),
+                    account_id,
+                ),
             )
 
     try:
@@ -340,10 +376,11 @@ def check_account(
         fresh = restart()
         if fresh is None:
             return lose_tracking()
-        stamp(fresh or None)
+        stamp(fresh or None, ok=bool(fresh), fresh=bool(fresh))
         result.status = "started"
         return result
 
+    incomplete = False
     # Read back the Message-ID Gmail actually sent, once per sent message
     # (metadata only), so matching survives a rewritten client ID (QA B1 on #76).
     for pending in connection.execute(
@@ -364,6 +401,7 @@ def check_account(
                 )
             continue
         if status != 200:
+            incomplete = True  # retried next check (QA R1b on #78)
             continue
         found = _MESSAGE_ID.findall(_headers(meta.get("payload") or {}).get("message-id", ""))
         if found:
@@ -387,7 +425,8 @@ def check_account(
             fresh = restart()
             if fresh is None:
                 return lose_tracking()
-            stamp(fresh or None)
+            # Earlier history is gone: coverage starts again from now.
+            stamp(fresh or None, ok=bool(fresh), fresh=bool(fresh))
             result.status = "restarted"
             return result
         if status == 403 and _insufficient(payload):
@@ -421,7 +460,10 @@ def check_account(
             result.skipped += 1
             continue
         status, raw = gmail(f"messages/{message_id}", {"format": "full"})
+        if status == 404:
+            continue  # deleted since: nothing to read
         if status != 200:
+            incomplete = True  # transient: read it again next time (QA R1 on #78)
             continue
         result.fetched_full += 1
         message = parse_message(raw)
@@ -429,6 +471,12 @@ def check_account(
         refs = _referenced_ids(message.headers)
         send = next((s for s in sends if _our_ids(s) & refs), sends[0])
         if refs and not refs & ours and not message.report:
+            if any(s["rfc_message_id"] is None for s in sends):
+                # Our real Message-ID is not known yet (read-back failed, not
+                # reached, or missing), so this may still be a reply: read it
+                # again next time rather than skip it (QA R1b on #78).
+                incomplete = True
+                continue
             result.skipped += 1
             continue  # same thread, but not a reply to one of our messages
         with db.transaction(connection):
@@ -454,6 +502,8 @@ def check_account(
 
     # Delivery reports that Gmail did not thread with our message: metadata only.
     status, listing = gmail("messages", {"q": DAEMON_QUERY})
+    if status != 200:
+        incomplete = True  # a bounce may have been missed
     if status == 200:
         for item in listing.get("messages") or []:  # type: ignore[union-attr]
             report_id = str((item or {}).get("id", ""))
@@ -464,6 +514,7 @@ def check_account(
                 {"format": "metadata", "metadataHeaders": list(METADATA_HEADERS)},
             )
             if status != 200:
+                incomplete = incomplete or status != 404
                 continue
             send = _sends_by_message_id(
                 connection, user_id, _referenced_ids(_headers(meta.get("payload") or {}))
@@ -473,6 +524,7 @@ def check_account(
                 continue
             status, raw = gmail(f"messages/{report_id}", {"format": "full"})
             if status != 200:
+                incomplete = incomplete or status != 404
                 continue
             result.fetched_full += 1
             with db.transaction(connection):
@@ -494,7 +546,38 @@ def check_account(
                         own_transaction=False,
                     )
             result.processed += 1
-    stamp(latest)
+    if incomplete:
+        # Keep the cursor so the same history is read again (already stored
+        # messages are skipped). After MAX_FAIL_STREAK incomplete checks in a row,
+        # move on but restart coverage, so no follow-up relies on the gap.
+        streak = (
+            int(
+                connection.execute(
+                    "SELECT reply_fail_streak FROM connected_email_accounts WHERE id = ?",
+                    (account_id,),
+                ).fetchone()[0]
+            )
+            + 1
+        )
+        give_up = streak >= MAX_FAIL_STREAK
+        stamp(latest if give_up else None, ok=False, fresh=give_up)
+        with db.transaction(connection):
+            connection.execute(
+                "UPDATE connected_email_accounts SET reply_fail_streak = ? WHERE id = ?",
+                (0 if give_up else streak, account_id),
+            )
+        if give_up:
+            logger.warning(
+                "reply check gave up on a message account=%s; coverage restarted", account_id
+            )
+        result.status = "incomplete"
+        return result
+    with db.transaction(connection):
+        connection.execute(
+            "UPDATE connected_email_accounts SET reply_fail_streak = 0 WHERE id = ?", (account_id,)
+        )
+    # A cut-off history read did not see everything, so it is not a full check.
+    stamp(latest, ok=not page_token)
     return result
 
 

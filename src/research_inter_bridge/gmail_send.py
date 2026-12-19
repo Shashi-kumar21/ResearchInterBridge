@@ -199,10 +199,15 @@ def send_raw(token: str, raw: bytes, *, call: HttpCall | None = None) -> str:
     return send_raw_full(token, raw, call=call).message_id
 
 
-def send_raw_full(token: str, raw: bytes, *, call: HttpCall | None = None) -> Sent:
+def send_raw_full(
+    token: str, raw: bytes, *, call: HttpCall | None = None, thread_id: str | None = None
+) -> Sent:
     """Send an RFC 5322 message; returns Gmail's message and thread ids."""
 
-    body = json.dumps({"raw": base64.urlsafe_b64encode(raw).decode("ascii")}).encode("ascii")
+    payload_out: dict[str, str] = {"raw": base64.urlsafe_b64encode(raw).decode("ascii")}
+    if thread_id:
+        payload_out["threadId"] = thread_id  # a follow-up stays in the original thread
+    body = json.dumps(payload_out).encode("ascii")
     try:
         status, payload = (call or http_call)(
             SEND_URL,
@@ -273,6 +278,7 @@ def send_full(
     account_id: int,
     raw: bytes,
     call: HttpCall | None = None,
+    thread_id: str | None = None,
 ) -> Sent:
     """As :func:`send`, also returning Gmail's thread id."""
 
@@ -281,7 +287,7 @@ def send_full(
     )
     try:
         token = access_token(refresh, settings, call=call)
-        return send_raw_full(token, raw, call=call)
+        return send_raw_full(token, raw, call=call, thread_id=thread_id)
     except GmailError as exc:
         if exc.code == "gmail_reauth_needed":
             email_accounts.mark_needs_reauth(connection, account_id=account_id)

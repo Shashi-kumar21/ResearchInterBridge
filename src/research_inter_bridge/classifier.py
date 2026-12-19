@@ -298,11 +298,59 @@ class Classification:
     bounce_status: str | None = None
     #: For bounces: 'global' (address does not exist), 'send' or 'soft'.
     bounce_kind: str | None = None
+    #: For out_of_office: a parsed return date as (month, day), or (year, month, day).
+    return_date: tuple[int, ...] | None = None
     #: Final-Recipient(s) from the delivery report, lower-case: the address that
     #: actually failed. Original-Recipient is ignored on purpose: in a forward it is
     #: the professor's working address (QA on #77).
     bounce_recipients: tuple[str, ...] = ()
     scores: dict[str, float] = field(default_factory=dict)
+
+
+_MONTHS = {
+    name: index
+    for index, names in enumerate(
+        (
+            ("january", "jan"),
+            ("february", "feb"),
+            ("march", "mar"),
+            ("april", "apr"),
+            ("may",),
+            ("june", "jun"),
+            ("july", "jul"),
+            ("august", "aug"),
+            ("september", "sep", "sept"),
+            ("october", "oct"),
+            ("november", "nov"),
+            ("december", "dec"),
+        ),
+        start=1,
+    )
+    for name in names
+}
+_MONTH = "(" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.?"
+_LEAD = (
+    r"\b(?:until|till|through|back(?: in the office)? on|returning(?: on)?"
+    r"|return(?:ing)? on|back)\s+"
+    r"(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*,?\s+)?"
+)
+_RETURN_DAY_MONTH = re.compile(_LEAD + r"(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH, re.I)
+_RETURN_MONTH_DAY = re.compile(_LEAD + _MONTH + r"\s+(\d{1,2})(?:st|nd|rd|th)?\b", re.I)
+_RETURN_ISO = re.compile(_LEAD + r"(\d{4})-(\d{2})-(\d{2})\b", re.I)
+
+
+def return_date(text: str) -> tuple[int, ...] | None:
+    """A return date stated in an out-of-office reply: (year, month, day) or (month, day)."""
+
+    if match := _RETURN_ISO.search(text):
+        return int(match.group(1)), int(match.group(2)), int(match.group(3))
+    if match := _RETURN_DAY_MONTH.search(text):
+        day, month = int(match.group(1)), _MONTHS[match.group(2).lower().rstrip(".")]
+        return (month, day) if 1 <= day <= 31 else None
+    if match := _RETURN_MONTH_DAY.search(text):
+        month, day = _MONTHS[match.group(1).lower().rstrip(".")], int(match.group(2))
+        return (month, day) if 1 <= day <= 31 else None
+    return None
 
 
 def new_text(text: str) -> str:
@@ -378,6 +426,7 @@ def classify(headers: dict[str, str], text: str, report: str = "") -> Classifica
             confidence=0.95,
             rules=("ooo.auto_submitted_header",),
             phrases=("automatic reply",),
+            return_date=return_date(new_text(text) or text),
         )
     body = new_text(text)
     scores: dict[str, float] = {}
@@ -406,4 +455,5 @@ def classify(headers: dict[str, str], text: str, report: str = "") -> Classifica
         rules=tuple(rule.id for rule in rules),
         phrases=tuple(rule.phrase for rule in rules),
         scores=dict(scores),
+        return_date=return_date(body) if top == "out_of_office" else None,
     )

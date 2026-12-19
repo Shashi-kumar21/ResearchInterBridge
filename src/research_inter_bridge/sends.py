@@ -31,7 +31,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from . import db, drafts, email_accounts, sendpolicy, suppression
+from . import db, drafts, email_accounts, followups, sendpolicy, suppression
 from . import faculty as faculty_service
 from .errors import EmailAccountError, SendError
 
@@ -181,12 +181,16 @@ def queue(
                     "Gmail Sent folder, then confirm to send again.",
                     code="send_outcome_unknown",
                 )
+        if version.follow_up_of_send_id is not None:
+            # Exactly one live follow-up per send, even after an edit (QA B3 on #78).
+            followups.require_no_other(connection, send_id=version.follow_up_of_send_id)
         _check_caps(connection, user_id, planned, limits)
         stamp = utc_iso(moment)
         cursor = connection.execute(
             "INSERT INTO email_sends (user_id, draft_id, version_no, content_sha256, "
             "sender_account_id, message_id, status, send_after, created_at, updated_at, "
-            "university_key, recipient_country) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+            "university_key, recipient_country, follow_up_of_send_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 draft_id,
@@ -199,6 +203,7 @@ def queue(
                 stamp,
                 university,
                 country,
+                version.follow_up_of_send_id,
             ),
         )
         send_id = int(cursor.lastrowid or 0)

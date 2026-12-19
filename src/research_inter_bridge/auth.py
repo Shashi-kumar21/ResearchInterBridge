@@ -40,6 +40,7 @@ from . import (
     documents,
     drafts,
     email_accounts,
+    followups,
     llm,
     plans,
     profiles,
@@ -652,6 +653,7 @@ def export_account_data(connection: sqlite3.Connection, user_id: int) -> dict[st
         "university_timezones": timezones.export_payload(connection, user_id),
         "suppressed_addresses": suppression.export_payload(connection, user_id),
         "email_replies": replies.export_payload(connection, user_id),
+        "follow_ups": followups.export_payload(connection, user_id),
     }
 
 
