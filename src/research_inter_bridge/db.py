@@ -1225,6 +1225,26 @@ MIGRATIONS: tuple[Migration, ...] = (
             "UPDATE audit_events SET subject_user_id = CAST(target_id AS INTEGER) "
             "WHERE subject_user_id IS NULL AND target_type = 'user' "
             "AND CAST(target_id AS INTEGER) IN (SELECT id FROM users)",
+            # QA B1 on #85: system events about a student's account, draft,
+            # send, reply, document, fact, CV or sign-in, from the target row.
+            *(
+                f"UPDATE audit_events SET subject_user_id = (SELECT t.user_id FROM {table} AS t "
+                f"WHERE t.{key} = CAST(audit_events.target_id AS INTEGER)) "
+                f"WHERE subject_user_id IS NULL AND target_type = '{target}' "
+                f"AND EXISTS (SELECT 1 FROM {table} AS t "
+                f"WHERE t.{key} = CAST(audit_events.target_id AS INTEGER))"
+                for target, (table, key) in (
+                    ("account", ("accounts", "user_id")),
+                    ("student_profile", ("student_profiles", "user_id")),
+                    ("email_account", ("connected_email_accounts", "id")),
+                    ("email_draft", ("email_drafts", "id")),
+                    ("email_send", ("email_sends", "id")),
+                    ("email_reply", ("email_replies", "id")),
+                    ("student_document", ("student_documents", "id")),
+                    ("profile_fact", ("profile_facts", "id")),
+                    ("cv_version", ("cv_versions", "id")),
+                )
+            ),
             # QA m1 on #83: a send the system cancelled is news. SQLite cannot
             # change a CHECK, so the table is rebuilt with the same rows.
             """
@@ -1483,8 +1503,15 @@ def record_audit_event(
     except sqlite3.OperationalError as exc:
         # A database not yet at migration 35 (an old file, or a migration test):
         # record the event without the subject link rather than lose it.
-        if "subject_user_id" not in str(exc) and "no such table: users" not in str(exc):
+        if "subject_user_id" not in str(exc) and "no such table" not in str(exc):
             raise
+        global _warned_missing_subject  # noqa: PLW0603 - warn once per process
+        if not _warned_missing_subject:
+            _warned_missing_subject = True
+            logger.warning(
+                "audit event recorded without a subject link (schema version %s)",
+                _version_or_none(connection),
+            )
         cursor = connection.execute(
             "INSERT INTO audit_events "
             "(occurred_at, actor, action, target_type, target_id, outcome, metadata_json) "
@@ -1492,6 +1519,28 @@ def record_audit_event(
             values,
         )
     return int(cursor.lastrowid or 0)
+
+
+#: Target types whose row names its student: (table, key column) (QA B1 on #85).
+AUDIT_TARGET_OWNERS: dict[str, tuple[str, str]] = {
+    "account": ("accounts", "user_id"),
+    "student_profile": ("student_profiles", "user_id"),
+    "email_account": ("connected_email_accounts", "id"),
+    "email_draft": ("email_drafts", "id"),
+    "email_send": ("email_sends", "id"),
+    "email_reply": ("email_replies", "id"),
+    "student_document": ("student_documents", "id"),
+    "profile_fact": ("profile_facts", "id"),
+    "cv_version": ("cv_versions", "id"),
+}
+_warned_missing_subject = False
+
+
+def _version_or_none(connection: sqlite3.Connection) -> int | None:
+    try:
+        return schema_version(connection)
+    except sqlite3.Error:
+        return None
 
 
 def _audit_subject(
@@ -1509,6 +1558,15 @@ def _audit_subject(
     candidates.append(metadata.get("user_id"))
     if target_type == "user":
         candidates.append(target_id)
+    elif target_type in AUDIT_TARGET_OWNERS and target_id is not None:
+        # A system event about the student's account, draft, send, ...: the
+        # target row says whose it is (QA B1 on #85).
+        table, key = AUDIT_TARGET_OWNERS[target_type]
+        owner = connection.execute(
+            f"SELECT user_id FROM {table} WHERE {key} = ?",  # noqa: S608 - fixed names
+            (target_id,),
+        ).fetchone()
+        candidates.append(None if owner is None else owner[0])
     for value in candidates:
         try:
             found = int(str(value)) if value is not None else None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -192,3 +193,166 @@ def test_the_activity_route(tmp_path: Path) -> None:
         assert client.get("/api/activity?before=0").status_code == 422
         client.cookies.clear()
         assert client.get("/api/activity").status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# QA B1 on #85: system events about a student are linked to them
+# --------------------------------------------------------------------------- #
+
+
+def _linkable(call: object) -> tuple[bool, str]:
+    import ast
+
+    assert isinstance(call, ast.Call)
+    kw = {k.arg: k.value for k in call.keywords if k.arg}
+    if "user_id" in kw:
+        return True, "user_id"
+    actor = kw.get("actor")
+    if isinstance(actor, ast.JoinedStr) and actor.values:
+        head = actor.values[0]
+        if isinstance(head, ast.Constant) and str(head.value).startswith(("user:", "student:")):
+            return True, "actor"
+    target = kw.get("target_type")
+    if isinstance(target, ast.Constant) and (
+        target.value == "user" or target.value in db.AUDIT_TARGET_OWNERS
+    ):
+        return True, "target"
+    metadata = kw.get("metadata")
+    if isinstance(metadata, ast.Dict):
+        keys = {k.value for k in metadata.keys if isinstance(k, ast.Constant)}
+        if "user_id" in keys:
+            return True, "metadata"
+        values = [v for v in metadata.values if isinstance(v, ast.Constant)]
+        if any(v.value == "global" for v in values):
+            return True, "global"  # a global suppression is about no one student
+    return False, ""
+
+
+def test_every_allowlisted_call_site_can_be_linked_to_its_student() -> None:
+    """A static check over the source, so a new call site cannot regress this."""
+
+    import ast
+
+    root = Path(__file__).resolve().parents[1] / "src" / "research_inter_bridge"
+    unlinked: list[str] = []
+    checked = 0
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "record_audit_event"
+            ):
+                continue
+            action = next((k.value for k in node.keywords if k.arg == "action"), None)
+            if isinstance(action, ast.Constant):
+                names = [str(action.value)]
+            elif isinstance(action, ast.JoinedStr):
+                prefix = "".join(str(v.value) for v in action.values if isinstance(v, ast.Constant))
+                names = [a for a in activity.ALLOWED if a.startswith(prefix)]
+            else:
+                continue
+            if not set(names) & set(activity.ALLOWED):
+                continue
+            checked += 1
+            ok, _ = _linkable(node)
+            if not ok:
+                unlinked.append(f"{path.name}:{node.lineno} {names[0]}")
+    assert checked >= 20
+    assert unlinked == []
+
+
+def test_reconnect_tracking_loss_and_follow_up_are_linked(tmp_path: Path) -> None:
+    from research_inter_bridge import email_accounts, suppression
+    from tests.test_followups import prepare, sent
+    from tests.test_reply_check import FakeGmail, check, tracked
+
+    with db.session(tmp_path / "e2e.db") as connection:
+        db.apply_migrations(connection)
+        user, account, _ = tracked(connection, tmp_path)
+        email_accounts.mark_needs_reauth(connection, account_id=account)
+        connection.execute("UPDATE connected_email_accounts SET needs_reauth = 0")
+        gmail = FakeGmail()
+        gmail.history = [(403, {"error": {"errors": [{"reason": "insufficientPermissions"}]}})]
+        check(connection, tmp_path, user, account, gmail)
+        suppression.add(
+            connection, user_id=user, address="prof@uni.example", reason="stop", actor="system"
+        )
+
+        subjects = dict(
+            connection.execute(
+                "SELECT action, subject_user_id FROM audit_events WHERE action IN "
+                "('email_account.needs_reauth', 'email_account.reply_tracking_lost', "
+                "'suppression.added')"
+            ).fetchall()
+        )
+        assert subjects == {
+            "email_account.needs_reauth": user,
+            "email_account.reply_tracking_lost": user,
+            "suppression.added": user,
+        }
+        shown = {e.action for e in activity.page(connection, user_id=user)[0]}
+        assert "email_account.needs_reauth" in shown
+
+    with db.session(tmp_path / "fu.db") as connection:
+        db.apply_migrations(connection)
+        base = datetime.now(UTC)
+        user, _, _ = sent(connection, tmp_path, base)
+        prepare(connection, tmp_path, base + timedelta(days=10))
+        row = connection.execute(
+            "SELECT subject_user_id FROM audit_events WHERE action = 'follow_up.prepared'"
+        ).fetchone()
+        assert row[0] == user
+
+
+def test_a_failed_sign_in_shows_in_activity(tmp_path: Path) -> None:
+    """QA n1 on #85: linked through the account, a security signal for the student."""
+
+    from research_inter_bridge.api import create_app
+    from research_inter_bridge.config import Settings
+    from tests.test_api_drafts import student
+
+    config = Settings(database_path=tmp_path / "api.db", data_directory=tmp_path / "d")  # type: ignore[call-arg]
+    with TestClient(create_app(config)) as client:
+        student(client)
+        client.cookies.clear()
+        client.post(
+            "/api/auth/login", json={"email": "asha@example.edu", "password": "wrong password!"}
+        )
+        client.post(
+            "/api/auth/login",
+            json={"email": "asha@example.edu", "password": "correct horse battery staple"},
+        )
+        actions = [e["action"] for e in client.get("/api/activity").json()["events"]]
+        assert "login.failed" in actions
+
+
+def test_migration_35_backfills_system_events_from_their_targets(tmp_path: Path) -> None:
+    with db.session(tmp_path / "old.db") as connection:
+        db.apply_migrations(connection, db.MIGRATIONS[:34])
+        connection.execute("INSERT INTO users (created_at) VALUES ('t')")
+        asha = int(connection.execute("SELECT last_insert_rowid()").fetchone()[0])
+        connection.execute(
+            "INSERT INTO connected_email_accounts (user_id, provider, google_sub, email, "
+            "refresh_token_enc, scopes, connected_at, updated_at) "
+            "VALUES (?, 'gmail', 'g', 'a@gmail.com', 'x', 's', 't', 't')",
+            (asha,),
+        )
+        account = int(connection.execute("SELECT last_insert_rowid()").fetchone()[0])
+        connection.execute(
+            "INSERT INTO audit_events (occurred_at, actor, action, target_type, target_id, "
+            "outcome, metadata_json) VALUES ('t', 'system', 'email_account.needs_reauth', "
+            "'email_account', ?, 'success', '{}')",
+            (str(account),),
+        )
+
+        db.apply_migrations(connection)
+
+        assert (
+            connection.execute(
+                "SELECT subject_user_id FROM audit_events "
+                "WHERE action = 'email_account.needs_reauth'"
+            ).fetchone()[0]
+            == asha
+        )

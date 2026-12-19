@@ -115,6 +115,7 @@ def add(
         db.record_audit_event(
             connection,
             actor=actor or f"user:{user_id}",
+            user_id=user_id,  # also when the classifier (actor 'system') adds it
             action="suppression.added",
             outcome="success",
             target_type="suppression",
