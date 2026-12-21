@@ -1315,6 +1315,43 @@ export function changeReplyClass(replyId: number, replyClass: ReplyClass): Promi
   return request<ReplyItem>(`/api/replies/${replyId}`, { method: "PUT", body: { reply_class: replyClass } });
 }
 
+export interface DashboardDeadline {
+  readonly program_id: number;
+  readonly name: string;
+  readonly closing_date: string;
+  readonly status: string;
+  readonly official_url: string | null;
+  readonly last_checked_at: string | null;
+}
+
+/** Counts of stored rows for every workflow (Phase 12b); nothing is estimated. */
+export interface DashboardData {
+  /** False for a new student who has not saved a profile yet. */
+  readonly has_profile: boolean;
+  readonly profile_percent: number;
+  readonly profile_missing: readonly string[];
+  readonly facts: Readonly<Record<string, number>>;
+  readonly documents: Readonly<Record<string, number>>;
+  readonly cv_versions: number;
+  readonly cv_approved: number;
+  readonly cv_suggestions_pending: number;
+  readonly shortlist: Readonly<Record<string, number>>;
+  readonly deadlines: readonly DashboardDeadline[];
+  readonly drafts: Readonly<Record<string, number>>;
+  readonly sends: Readonly<Record<string, number>>;
+  readonly replies: Readonly<Record<string, number>>;
+  readonly follow_ups_pending: number;
+  readonly accounts: Readonly<Record<string, number>>;
+  readonly plan: string;
+  readonly daily_cap: number;
+  readonly health_reasons: readonly string[];
+  readonly notifications_unread: number;
+}
+
+export function getDashboard(): Promise<DashboardData> {
+  return request<DashboardData>("/api/dashboard");
+}
+
 export type NotificationKind =
   | "reply_answerable"
   | "reply_needs_review"

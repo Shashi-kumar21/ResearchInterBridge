@@ -15,6 +15,7 @@ from .. import (
     batch,
     consent,
     cv_suggestions,
+    dashboard,
     discovery,
     documents,
     email_accounts,
@@ -82,6 +83,8 @@ from .schemas import (
     CvSuggestionOut,
     CvVersionListOut,
     CvVersionOut,
+    DashboardOut,
+    DeadlineOut,
     DeleteAccountRequest,
     DepartmentListOut,
     DepartmentOut,
@@ -2443,6 +2446,37 @@ def _new_count(items: Sequence[replies.ReplyItem]) -> int:
 
     wanted = (*replies.ANSWERABLE, "needs_review")
     return sum(1 for item in items if not item.reply.reviewed and item.reply.cls in wanted)
+
+
+@router.get("/dashboard", response_model=DashboardOut, tags=["dashboard"])
+def get_dashboard(
+    account: CurrentAccount, connection: Connection, settings: SettingsDep, response: Response
+) -> DashboardOut:
+    """Every workflow's state in one read; counts only, never promotes a plan."""
+
+    response.headers["Cache-Control"] = "no-store"
+    home = dashboard.build(connection, settings, user_id=account.user_id)
+    return DashboardOut(
+        has_profile=home.has_profile,
+        profile_percent=home.profile_percent,
+        profile_missing=list(home.profile_missing),
+        facts=home.facts,
+        documents=home.documents,
+        cv_versions=home.cv_versions,
+        cv_approved=home.cv_approved,
+        cv_suggestions_pending=home.cv_suggestions_pending,
+        shortlist=home.shortlist,
+        deadlines=[DeadlineOut(**vars(d)) for d in home.deadlines],
+        drafts=home.drafts,
+        sends=home.sends,
+        replies=home.replies,
+        follow_ups_pending=home.follow_ups_pending,
+        accounts=home.accounts,
+        plan=home.plan,
+        daily_cap=home.daily_cap,
+        health_reasons=list(home.health_reasons),
+        notifications_unread=home.notifications_unread,
+    )
 
 
 # --------------------------------------------------------------------------- #
