@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { RepliesBadge } from "./replies-badge";
+import { NotificationBell } from "./notification-bell";
 
 /**
  * Shared header. A server component: the account forms are the only client code
@@ -21,9 +21,8 @@ export function SiteHeader() {
         <Link href="/matches">Matches</Link>
         <Link href="/cv">CV</Link>
         <Link href="/drafts">Drafts</Link>
-        <Link href="/replies">
-          Replies <RepliesBadge />
-        </Link>
+        <Link href="/replies">Replies</Link>
+        <NotificationBell />
         <Link href="/accounts">Accounts</Link>
         <Link href="/consent">Consent</Link>
         <Link href="/login">Sign in</Link>

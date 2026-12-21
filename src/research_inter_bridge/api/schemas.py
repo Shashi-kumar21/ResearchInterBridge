@@ -974,6 +974,28 @@ class SendingHealthOut(BaseModel):
     auto_promotion: bool
 
 
+class NotificationOut(BaseModel):
+    """What happened and what it points at; never content (ADR-033)."""
+
+    id: int
+    kind: str
+    target_type: str
+    target_id: int | None
+    created_at: str
+    read_at: str | None
+    #: False when the target was deleted since.
+    available: bool
+
+
+class NotificationListOut(BaseModel):
+    notifications: list[NotificationOut]
+    unread: int
+
+
+class NotificationCountOut(BaseModel):
+    unread: int
+
+
 class ReplyCountOut(BaseModel):
     new_count: int
 

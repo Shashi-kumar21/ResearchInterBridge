@@ -20,7 +20,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import UTC, datetime
 
-from . import db, send_health
+from . import db, notifications, send_health
 from .config import Settings
 from .errors import SendError
 from .sends import Limits
@@ -70,7 +70,7 @@ def grant(connection: sqlite3.Connection, *, user_id: int, plan: str, actor: str
             "since = excluded.since",
             (user_id, plan, db.utc_now()),
         )
-        db.record_audit_event(
+        audit_id = db.record_audit_event(
             connection,
             actor=actor,
             action="plan.granted",
@@ -78,6 +78,14 @@ def grant(connection: sqlite3.Connection, *, user_id: int, plan: str, actor: str
             target_type="user",
             target_id=str(user_id),
             metadata={"plan": plan},
+        )
+        notifications.add(
+            connection,
+            user_id=user_id,
+            kind="plan_changed",
+            target_type="user",
+            target_id=user_id,
+            event_key=f"audit:{audit_id}",
         )
 
 
@@ -94,7 +102,7 @@ def _maybe_promote(connection: sqlite3.Connection, user_id: int, now: datetime) 
             (user_id, now.isoformat()),
         )
         if cursor.rowcount:
-            db.record_audit_event(
+            audit_id = db.record_audit_event(
                 connection,
                 actor="system",
                 action="plan.promoted",
@@ -109,6 +117,14 @@ def _maybe_promote(connection: sqlite3.Connection, user_id: int, now: datetime) 
                     "hard_bounces": health.hard_bounces,
                     "stops_recent": health.stops_recent,
                 },
+            )
+            notifications.add(
+                connection,
+                user_id=user_id,
+                kind="plan_changed",
+                target_type="user",
+                target_id=user_id,
+                event_key=f"audit:{audit_id}",
             )
 
 
@@ -140,7 +156,7 @@ def _maybe_demote(connection: sqlite3.Connection, user_id: int, now: datetime) -
             (now.isoformat(), user_id),
         )
         if cursor.rowcount:
-            db.record_audit_event(
+            audit_id = db.record_audit_event(
                 connection,
                 actor="system",
                 action="plan.demoted",
@@ -154,6 +170,14 @@ def _maybe_demote(connection: sqlite3.Connection, user_id: int, now: datetime) -
                     "hard_bounces": health.hard_bounces,
                     "stops_recent": health.stops_recent,
                 },
+            )
+            notifications.add(
+                connection,
+                user_id=user_id,
+                kind="plan_changed",
+                target_type="user",
+                target_id=user_id,
+                event_key=f"audit:{audit_id}",
             )
 
 
