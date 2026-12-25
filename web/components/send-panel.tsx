@@ -25,6 +25,7 @@ import {
   bothZones,
   describeSend,
   describeSendError,
+  fixFor,
   formatZoned,
   secondsUntil,
   UNKNOWN_OUTCOME,
@@ -233,6 +234,16 @@ export function SendPanel({ draftId, approvedVersion, locked, onStatus, onSigned
       {latest ? (
         <p className={latest.status === "unknown" ? "alert" : "hint"} role="status" aria-live="polite">
           {liveText}
+        </p>
+      ) : null}
+      {latest && fixFor(latest) ? (
+        <p>
+          <a
+            href={fixFor(latest)?.href}
+            {...(fixFor(latest)?.href.startsWith("http") ? { rel: "noopener noreferrer", target: "_blank" } : {})}
+          >
+            {fixFor(latest)?.label}
+          </a>
         </p>
       ) : null}
       {latest?.status === "queued" && countdown > 0 && !scheduled ? (

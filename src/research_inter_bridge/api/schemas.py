@@ -974,6 +974,23 @@ class SendingHealthOut(BaseModel):
     auto_promotion: bool
 
 
+class ActivityEventOut(BaseModel):
+    """One event about the student: no metadata, ever (ADR-033)."""
+
+    id: int
+    action: str
+    outcome: str
+    occurred_at: str
+    target_type: str | None
+    target_id: str | None
+
+
+class ActivityOut(BaseModel):
+    events: list[ActivityEventOut]
+    #: Pass as ``before`` for the next page; None at the end.
+    next_before: int | None
+
+
 class DeadlineOut(BaseModel):
     program_id: int
     name: str
@@ -1018,6 +1035,8 @@ class NotificationOut(BaseModel):
     read_at: str | None
     #: False when the target was deleted since.
     available: bool
+    #: For a send target, its draft, so the link opens it.
+    draft_id: int | None = None
 
 
 class NotificationListOut(BaseModel):

@@ -12,7 +12,7 @@ is a no-op.
 | --- | --- |
 | ``reply_answerable``, ``reply_needs_review`` | ``reply:<id>`` |
 | ``follow_up_ready`` | ``send:<original send id>`` |
-| ``send_failed``, ``send_bounced``, ``send_unknown`` | ``send:<id>`` |
+| ``send_failed``, ``send_bounced``, ``send_unknown``, ``send_cancelled`` | ``send:<id>`` |
 | ``account_needs_reauth``, ``reply_tracking_lost`` | ``account:<id>:<audit id>`` |
 | ``plan_changed`` | ``audit:<id>`` |
 
@@ -36,6 +36,7 @@ KINDS = (
     "send_failed",
     "send_bounced",
     "send_unknown",
+    "send_cancelled",
     "account_needs_reauth",
     "reply_tracking_lost",
     "plan_changed",
@@ -65,6 +66,8 @@ class Notification:
     read_at: str | None
     #: False when the target was deleted since (reply sweep, draft deletion).
     available: bool
+    #: For a send target: its draft, so the link opens it (QA m2 on #83).
+    draft_id: int | None = None
 
 
 def add(
@@ -143,6 +146,7 @@ def listing(connection: sqlite3.Connection, *, user_id: int) -> tuple[Notificati
         (user_id, MAX_LISTED),
     ).fetchall()
     present: dict[str, set[int]] = {}
+    send_drafts: dict[int, int] = {}
     for target_type, table in _TABLES.items():
         ids = sorted(
             {
@@ -153,13 +157,14 @@ def listing(connection: sqlite3.Connection, *, user_id: int) -> tuple[Notificati
         )
         if ids:
             marks = ", ".join("?" for _ in ids)
-            present[target_type] = {
-                int(r[0])
-                for r in connection.execute(
-                    f"SELECT id FROM {table} WHERE id IN ({marks})",  # noqa: S608 - fixed names
-                    ids,
-                )
-            }
+            column = "draft_id" if target_type == "email_send" else "NULL"
+            found = connection.execute(
+                f"SELECT id, {column} FROM {table} WHERE id IN ({marks})",  # noqa: S608 - fixed names
+                ids,
+            ).fetchall()
+            present[target_type] = {int(r[0]) for r in found}
+            if target_type == "email_send":
+                send_drafts = {int(r[0]): int(r[1]) for r in found if r[1] is not None}
     return tuple(
         Notification(
             id=int(r["id"]),
@@ -173,6 +178,9 @@ def listing(connection: sqlite3.Connection, *, user_id: int) -> tuple[Notificati
                 r["target_id"] is not None
                 and int(r["target_id"]) in present.get(r["target_type"], set())
             ),
+            draft_id=send_drafts.get(int(r["target_id"]))
+            if r["target_type"] == "email_send" and r["target_id"] is not None
+            else None,
         )
         for r in rows
     )

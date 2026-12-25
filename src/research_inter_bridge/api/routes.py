@@ -11,6 +11,7 @@ from fastapi import APIRouter, File, Form, Path, Query, Request, Response, Uploa
 from fastapi.responses import RedirectResponse
 
 from .. import (
+    activity,
     auth,
     batch,
     consent,
@@ -61,6 +62,8 @@ from .deps import (
 )
 from .schemas import (
     AccountOut,
+    ActivityEventOut,
+    ActivityOut,
     BatchApproveRequest,
     BatchGenerateRequest,
     BatchItemOut,
@@ -2448,6 +2451,20 @@ def _new_count(items: Sequence[replies.ReplyItem]) -> int:
     return sum(1 for item in items if not item.reply.reviewed and item.reply.cls in wanted)
 
 
+@router.get("/activity", response_model=ActivityOut, tags=["dashboard"])
+def list_activity(
+    account: CurrentAccount,
+    connection: Connection,
+    response: Response,
+    before: Annotated[int | None, Query(ge=1)] = None,
+) -> ActivityOut:
+    """The student's own events from an allowlist, newest first, 50 a page."""
+
+    response.headers["Cache-Control"] = "no-store"
+    events, following = activity.page(connection, user_id=account.user_id, before=before)
+    return ActivityOut(events=[ActivityEventOut(**vars(e)) for e in events], next_before=following)
+
+
 @router.get("/dashboard", response_model=DashboardOut, tags=["dashboard"])
 def get_dashboard(
     account: CurrentAccount, connection: Connection, settings: SettingsDep, response: Response
@@ -2502,6 +2519,7 @@ def list_notifications(
                 created_at=n.created_at,
                 read_at=n.read_at,
                 available=n.available,
+                draft_id=n.draft_id,
             )
             for n in items
         ],

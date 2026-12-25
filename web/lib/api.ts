@@ -1359,6 +1359,7 @@ export type NotificationKind =
   | "send_failed"
   | "send_bounced"
   | "send_unknown"
+  | "send_cancelled"
   | "account_needs_reauth"
   | "reply_tracking_lost"
   | "plan_changed";
@@ -1372,6 +1373,24 @@ export interface NotificationItem {
   readonly created_at: string;
   readonly read_at: string | null;
   readonly available: boolean;
+  /** For a send target, its draft, so the link opens it. */
+  readonly draft_id?: number | null;
+}
+
+/** One event about the student; never metadata (ADR-033). */
+export interface ActivityEvent {
+  readonly id: number;
+  readonly action: string;
+  readonly outcome: string;
+  readonly occurred_at: string;
+  readonly target_type: string | null;
+  readonly target_id: string | null;
+}
+
+export function listActivity(
+  before?: number,
+): Promise<{ readonly events: readonly ActivityEvent[]; readonly next_before: number | null }> {
+  return request(before ? `/api/activity?before=${before}` : "/api/activity");
 }
 
 export function listNotifications(): Promise<{

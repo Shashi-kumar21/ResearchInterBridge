@@ -1198,6 +1198,87 @@ MIGRATIONS: tuple[Migration, ...] = (
             "WHERE read_at IS NULL",
         ),
     ),
+    Migration(
+        version=35,
+        name="activity_and_cancel_notices",
+        statements=(
+            # Phase 12c (ADR-033): which student an audit event is about, so
+            # Activity can show their own. ON DELETE SET NULL: the row stays a
+            # security record with pseudonymous ids once the account is gone.
+            "ALTER TABLE audit_events ADD COLUMN subject_user_id INTEGER "
+            "REFERENCES users (id) ON DELETE SET NULL",
+            "CREATE INDEX IF NOT EXISTS idx_audit_events_subject ON audit_events "
+            "(subject_user_id, id) WHERE subject_user_id IS NOT NULL",
+            # Backfill (QA A1 on #82): the student actor, then the user id the
+            # event carried, then a user target. Only users that still exist.
+            "UPDATE audit_events SET subject_user_id = CAST(substr(actor, 6) AS INTEGER) "
+            "WHERE actor LIKE 'user:%' "
+            "AND CAST(substr(actor, 6) AS INTEGER) IN (SELECT id FROM users)",
+            "UPDATE audit_events SET subject_user_id = CAST(substr(actor, 9) AS INTEGER) "
+            "WHERE subject_user_id IS NULL AND actor LIKE 'student:%' "
+            "AND CAST(substr(actor, 9) AS INTEGER) IN (SELECT id FROM users)",
+            "UPDATE audit_events SET subject_user_id = "
+            "CAST(json_extract(metadata_json, '$.user_id') AS INTEGER) "
+            "WHERE subject_user_id IS NULL AND json_valid(metadata_json) "
+            "AND CAST(json_extract(metadata_json, '$.user_id') AS INTEGER) "
+            "IN (SELECT id FROM users)",
+            "UPDATE audit_events SET subject_user_id = CAST(target_id AS INTEGER) "
+            "WHERE subject_user_id IS NULL AND target_type = 'user' "
+            "AND CAST(target_id AS INTEGER) IN (SELECT id FROM users)",
+            # QA B1 on #85: system events about a student's account, draft,
+            # send, reply, document, fact, CV or sign-in, from the target row.
+            *(
+                f"UPDATE audit_events SET subject_user_id = (SELECT t.user_id FROM {table} AS t "
+                f"WHERE t.{key} = CAST(audit_events.target_id AS INTEGER)) "
+                f"WHERE subject_user_id IS NULL AND target_type = '{target}' "
+                f"AND EXISTS (SELECT 1 FROM {table} AS t "
+                f"WHERE t.{key} = CAST(audit_events.target_id AS INTEGER))"
+                for target, (table, key) in (
+                    ("account", ("accounts", "user_id")),
+                    ("student_profile", ("student_profiles", "user_id")),
+                    ("email_account", ("connected_email_accounts", "id")),
+                    ("email_draft", ("email_drafts", "id")),
+                    ("email_send", ("email_sends", "id")),
+                    ("email_reply", ("email_replies", "id")),
+                    ("student_document", ("student_documents", "id")),
+                    ("profile_fact", ("profile_facts", "id")),
+                    ("cv_version", ("cv_versions", "id")),
+                )
+            ),
+            # QA m1 on #83: a send the system cancelled is news. SQLite cannot
+            # change a CHECK, so the table is rebuilt with the same rows.
+            """
+            CREATE TABLE notifications_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK (kind IN (
+                    'reply_answerable', 'reply_needs_review', 'follow_up_ready',
+                    'send_failed', 'send_bounced', 'send_unknown', 'send_cancelled',
+                    'account_needs_reauth', 'reply_tracking_lost', 'plan_changed'
+                )),
+                target_type TEXT NOT NULL,
+                target_id INTEGER,
+                event_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                UNIQUE (user_id, kind, event_key)
+            )
+            """,
+            "INSERT INTO notifications_new (id, user_id, kind, target_type, target_id, "
+            "event_key, created_at, read_at) SELECT id, user_id, kind, target_type, target_id, "
+            "event_key, created_at, read_at FROM notifications",
+            "DROP TABLE notifications",
+            "ALTER TABLE notifications_new RENAME TO notifications",
+            "CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications "
+            "(user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications (user_id) "
+            "WHERE read_at IS NULL",
+            # QA m3 on #83: the retention sweep reads by time.
+            "CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications (created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications (read_at) "
+            "WHERE read_at IS NOT NULL",
+        ),
+    ),
 )
 
 
@@ -1381,8 +1462,14 @@ def record_audit_event(
     target_type: str | None = None,
     target_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
+    user_id: int | None = None,
 ) -> int:
     """Append an audit event and return its id.
+
+    ``subject_user_id`` (the student the event is about, for Activity) is
+    ``user_id`` when given, else derived: a ``user:N`` or ``student:N`` actor,
+    then a ``user_id`` in the metadata, then a ``user`` target. Only an
+    existing user is linked (Phase 12c).
 
     ``metadata`` is redacted before it is persisted: audit rows must never
     contain tokens or private document text.
@@ -1396,21 +1483,101 @@ def record_audit_event(
     if not actor or not action or not outcome:
         raise ValueError("actor, action and outcome are required for an audit event.")
     safe_metadata = redact_mapping(metadata or {})
-    cursor = connection.execute(
-        "INSERT INTO audit_events "
-        "(occurred_at, actor, action, target_type, target_id, outcome, metadata_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            utc_now(),
-            actor,
-            action,
-            target_type,
-            target_id,
-            outcome,
-            json.dumps(safe_metadata, sort_keys=True, ensure_ascii=False),
-        ),
+    values = (
+        utc_now(),
+        actor,
+        action,
+        target_type,
+        target_id,
+        outcome,
+        json.dumps(safe_metadata, sort_keys=True, ensure_ascii=False),
     )
+    try:
+        subject = _audit_subject(connection, user_id, actor, metadata or {}, target_type, target_id)
+        cursor = connection.execute(
+            "INSERT INTO audit_events "
+            "(occurred_at, actor, action, target_type, target_id, outcome, metadata_json, "
+            "subject_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (*values, subject),
+        )
+    except sqlite3.OperationalError as exc:
+        # A database not yet at migration 35 (an old file, or a migration test):
+        # record the event without the subject link rather than lose it.
+        if "subject_user_id" not in str(exc) and "no such table" not in str(exc):
+            raise
+        global _warned_missing_subject  # noqa: PLW0603 - warn once per process
+        if not _warned_missing_subject:
+            _warned_missing_subject = True
+            logger.warning(
+                "audit event recorded without a subject link (schema version %s)",
+                _version_or_none(connection),
+            )
+        cursor = connection.execute(
+            "INSERT INTO audit_events "
+            "(occurred_at, actor, action, target_type, target_id, outcome, metadata_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            values,
+        )
     return int(cursor.lastrowid or 0)
+
+
+#: Target types whose row names its student: (table, key column) (QA B1 on #85).
+AUDIT_TARGET_OWNERS: dict[str, tuple[str, str]] = {
+    "account": ("accounts", "user_id"),
+    "student_profile": ("student_profiles", "user_id"),
+    "email_account": ("connected_email_accounts", "id"),
+    "email_draft": ("email_drafts", "id"),
+    "email_send": ("email_sends", "id"),
+    "email_reply": ("email_replies", "id"),
+    "student_document": ("student_documents", "id"),
+    "profile_fact": ("profile_facts", "id"),
+    "cv_version": ("cv_versions", "id"),
+}
+_warned_missing_subject = False
+
+
+def _version_or_none(connection: sqlite3.Connection) -> int | None:
+    try:
+        return schema_version(connection)
+    except sqlite3.Error:
+        return None
+
+
+def _audit_subject(
+    connection: sqlite3.Connection,
+    user_id: int | None,
+    actor: str,
+    metadata: Mapping[str, Any],
+    target_type: str | None,
+    target_id: str | None,
+) -> int | None:
+    candidates: list[object] = [user_id]
+    for prefix in ("user:", "student:"):
+        if actor.startswith(prefix):
+            candidates.append(actor[len(prefix) :])
+    candidates.append(metadata.get("user_id"))
+    if target_type == "user":
+        candidates.append(target_id)
+    elif target_type in AUDIT_TARGET_OWNERS and target_id is not None:
+        # A system event about the student's account, draft, send, ...: the
+        # target row says whose it is (QA B1 on #85).
+        table, key = AUDIT_TARGET_OWNERS[target_type]
+        owner = connection.execute(
+            f"SELECT user_id FROM {table} WHERE {key} = ?",  # noqa: S608 - fixed names
+            (target_id,),
+        ).fetchone()
+        candidates.append(None if owner is None else owner[0])
+    for value in candidates:
+        try:
+            found = int(str(value)) if value is not None else None
+        except ValueError:
+            continue
+        if (
+            found is not None
+            and connection.execute("SELECT 1 FROM users WHERE id = ?", (found,)).fetchone()
+        ):
+            return found
+    return None
 
 
 @dataclass(frozen=True, slots=True)
